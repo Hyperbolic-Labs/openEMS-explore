@@ -41,6 +41,11 @@ public:
 	//! per-cell index is the identity (see CompressOperator).  Callers must then
 	//! skip the index buffer entirely rather than uploading a 0,1,2,... ramp.
 	bool IsCompressed() const { return m_Compressed; }
+	//! True when the vi and iv tables hold the material part only, and the mesh
+	//! factors follow behind the table (see CompressOperator).
+	bool IsFactored() const { return m_Factored; }
+	//! Floats in each of the four coefficient tables.
+	size_t GetCompFloats() const { return m_vvComp.size(); }
 	const uint32_t* GetOpIndex() const { return m_OpIndex.data(); }
 	const float* GetVVComp() const { return m_vvComp.data(); }
 	const float* GetVIComp() const { return m_viComp.data(); }
@@ -61,6 +66,7 @@ private:
 
 	//! Whether deduplication actually paid off; see CompressOperator.
 	bool m_Compressed;
+	bool m_Factored;
 
 	//! Per-cell index into compressed tables.  Size: Nx*Ny*Nz.
 	std::vector<uint32_t> m_OpIndex;

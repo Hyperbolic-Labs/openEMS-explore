@@ -17,11 +17,11 @@
 
 layout(local_size_x = 256) in;
 
-layout(set=0, binding=0) buffer CurrBuf   { float curr[];    };
-layout(set=0, binding=1) buffer VoltBuf   { float volt[];    };
-layout(set=0, binding=2) buffer OpIdxBuf  { uint  opIdx[];   };
-layout(set=0, binding=3) buffer IIBuf     { float ii_comp[]; };
-layout(set=0, binding=4) buffer IVBuf     { float iv_comp[]; };
+layout(set=0, binding=0) restrict buffer CurrBuf   { float curr[];    };
+layout(set=0, binding=1) restrict readonly buffer VoltBuf   { float volt[];    };
+layout(set=0, binding=2) restrict readonly buffer OpIdxBuf  { uint  opIdx[];   };
+layout(set=0, binding=3) restrict readonly buffer IIBuf     { float ii_comp[]; };
+layout(set=0, binding=4) restrict readonly buffer IVBuf     { float iv_comp[]; };
 
 layout(push_constant) uniform PC {
     uint Nx, Ny, Nz, numComp;
@@ -39,7 +39,12 @@ layout(push_constant) uniform PC {
 // narrow values are unpacked by hand, so no 8/16-bit storage feature is
 // required. Packing is little-endian within each dword: cell c occupies bits
 // [(c%k)*bits, +bits) of word c/k, matching the host-side packer.
-layout(constant_id = 0) const uint OPIDX_BITS = 32;
+layout(constant_id = 0) const uint OPIDX_SPEC = 32;
+const uint OPIDX_BITS = OPIDX_SPEC & 63u;
+// Flag 64: factored coefficients. The table holds what depends on the material,
+// and the mesh is in six arrays behind it, for x, y and z a length l and an
+// inverse width w per line (Operator_Vulkan::CompressOperator()).
+const bool FACTORED = (OPIDX_SPEC & 64u) != 0u;
 
 uint fetchOpIdx(uint cell)
 {
@@ -81,12 +86,28 @@ void main()
     uint oi = fetchOpIdx(base);
 
     // Fetch compressed coefficients for all 3 components
-    float ii0 = ii_comp[oi];
-    float iv0 = iv_comp[oi];
-    float ii1 = ii_comp[numComp + oi];
-    float iv1 = iv_comp[numComp + oi];
-    float ii2 = ii_comp[2u * numComp + oi];
-    float iv2 = iv_comp[2u * numComp + oi];
+    float ii0, iv0, ii1, iv1, ii2, iv2;
+    if (FACTORED)
+    {
+        // one set is 24 bytes in a row; the mesh factors follow the last one
+        uint t = 6u*oi;
+        ii0 = iv_comp[t];      iv0 = iv_comp[t + 1u];
+        ii1 = iv_comp[t + 2u]; iv1 = iv_comp[t + 3u];
+        ii2 = iv_comp[t + 4u]; iv2 = iv_comp[t + 5u];
+        uint ax = 6u*numComp + x, ay = 6u*numComp + 2u*Nx + y, az = 6u*numComp + 2u*(Nx + Ny) + z;
+        float lx = iv_comp[ax], wx = iv_comp[ax + Nx];
+        float ly = iv_comp[ay], wy = iv_comp[ay + Ny];
+        float lz = iv_comp[az], wz = iv_comp[az + Nz];
+        iv0 *= lx * (wy * wz);
+        iv1 *= ly * (wz * wx);
+        iv2 *= lz * (wx * wy);
+    }
+    else
+    {
+        ii0 = ii_comp[oi];                 iv0 = iv_comp[oi];
+        ii1 = ii_comp[numComp + oi];       iv1 = iv_comp[numComp + oi];
+        ii2 = ii_comp[2u * numComp + oi];  iv2 = iv_comp[2u * numComp + oi];
+    }
 
     // E at "here": each of the three components feeds two of the three curls
     // below.  Load each once, and form all three curls before the first store
@@ -108,7 +129,10 @@ void main()
     uint idx0 = base;
     uint idx1 = N + base;
     uint idx2 = 2u*N + base;
-    curr[idx0] = fma(ii0, curr[idx0], iv0 * curl0);
-    curr[idx1] = fma(ii1, curr[idx1], iv1 * curl1);
-    curr[idx2] = fma(ii2, curr[idx2], iv2 * curl2);
+    // all loads before the first store, as above
+    vec3 F = fma(vec3(ii0, ii1, ii2), vec3(curr[idx0], curr[idx1], curr[idx2]),
+                 vec3(iv0 * curl0, iv1 * curl1, iv2 * curl2));
+    curr[idx0] = F.x;
+    curr[idx1] = F.y;
+    curr[idx2] = F.z;
 }

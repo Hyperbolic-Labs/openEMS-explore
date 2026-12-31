@@ -18,11 +18,11 @@
 layout(local_size_x = 256) in;
 
 layout(set=0, binding=0) buffer FieldBuf  { float field[];  };
-layout(set=0, binding=1) buffer AmpBuf    { float amp[];    };  // amplitude per injection point
-layout(set=0, binding=2) buffer DeltaBuf  { float delta[];  };  // interpolation fraction per point
-layout(set=0, binding=3) buffer IdxBuf    { uint  linIdx[]; };  // pre-linearized field index
-layout(set=0, binding=4) buffer DelayBuf  { uint  delay[];  };  // per-point delay
-layout(set=0, binding=5) buffer SignalBuf { float signal[]; };  // excitation signal (H-field / current)
+layout(set=0, binding=1) readonly buffer AmpBuf    { float amp[];    };  // amplitude per injection point
+layout(set=0, binding=2) readonly buffer DeltaBuf  { float delta[];  };  // interpolation fraction per point
+layout(set=0, binding=3) readonly buffer IdxBuf    { uint  linIdx[]; };  // pre-linearized field index
+layout(set=0, binding=4) readonly buffer DelayBuf  { uint  delay[];  };  // per-point delay
+layout(set=0, binding=5) readonly buffer SignalBuf { float signal[]; };  // excitation signal (H-field / current)
 
 layout(push_constant) uniform PC {
     uint count;       // total injection points

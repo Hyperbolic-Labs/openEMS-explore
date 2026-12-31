@@ -121,6 +121,7 @@ Operator_Vulkan::Operator_Vulkan() : Operator()
 {
 	m_numCompressed = 0;
 	m_Compressed = true;
+	m_Factored = false;
 }
 
 Operator_Vulkan::~Operator_Vulkan()
@@ -284,6 +285,84 @@ void Operator_Vulkan::CompressOperator()
 	if (logDetails)
 		cout << "  Compression shards: " << numShards << endl;
 
+	// ---- Factored coefficients ----------------------------------------------
+	// On a graded mesh nearly every cell has coefficients of its own, but only
+	// because of its size: vi = (dT/eps) * l / (w * w') with the length of the
+	// edge and the widths of the dual face, one mesh spacing each, and iv alike.
+	// So divide by those three factors, which are functions of x, y and z alone,
+	// and look for duplicates in what is left, the material: a handful of sets
+	// for any mesh. The shaders multiply the factors back on. 48 B per cell
+	// become an index of 1 or 2.
+	// The division leaves rounding noise, which would make equal materials
+	// differ. The quotient is rounded to 20 bits, at most 5e-7 of its value;
+	// vv and ii are the losses, where that would matter, and stay exact.
+	const size_t numAxis = 2 * ((size_t)numLines[0] + numLines[1] + numLines[2]);
+	std::vector<float> axisV(numAxis), axisI(numAxis);
+	bool factored = true;
+	if (const char* env = std::getenv("OPENEMS_GPU_FACTORED"))
+		factored = std::strtol(env, nullptr, 10) != 0;
+	{
+		size_t base = 0;
+		for (int n = 0; n < 3; ++n)
+		{
+			for (unsigned int i = 0; i < numLines[n]; ++i)
+			{
+				unsigned int pos[3] = {0, 0, 0};
+				pos[n] = i;
+				const double primal = GetEdgeLength(n, pos, false), dual = GetEdgeLength(n, pos, true);
+				if (!(primal > 0) || !(dual > 0))
+					factored = false;
+				axisV[base + i] = (float)primal;
+				axisV[base + numLines[n] + i] = (float)(1 / dual);
+				axisI[base + i] = (float)dual;
+				axisI[base + numLines[n] + i] = (float)(1 / primal);
+			}
+			base += 2 * numLines[n];
+		}
+	}
+	auto scale = [&](const std::vector<float>& a, const unsigned int p[3], float s[3])
+	{
+		const float *x = &a[p[0]], *y = &a[2 * numLines[0] + p[1]], *z = &a[2 * (numLines[0] + numLines[1]) + p[2]];
+		const float wx = x[numLines[0]], wy = y[numLines[1]], wz = z[numLines[2]];
+		s[0] = x[0] * (wy * wz);
+		s[1] = y[0] * (wz * wx);
+		s[2] = z[0] * (wx * wy);
+	};
+	auto divide = [](float v, float s)
+	{
+		float q = (float)((double)v / s);
+		uint32_t u;
+		memcpy(&u, &q, 4);
+		u = (u + 4) & ~7u;
+		memcpy(&q, &u, 4);
+		return q;
+	};
+	auto makeKey = [&](size_t cell)
+	{
+		VulkanCoeffKey key;
+		for (int n = 0; n < 3; ++n)
+		{
+			key.vv[n] = vv_data[n * N + cell];
+			key.vi[n] = vi_data[n * N + cell];
+			key.ii[n] = ii_data[n * N + cell];
+			key.iv[n] = iv_data[n * N + cell];
+		}
+		if (factored)
+		{
+			const unsigned int pos[3] = {(unsigned int)(cell / ((size_t)numLines[1] * numLines[2])),
+			                             (unsigned int)(cell / numLines[2] % numLines[1]), (unsigned int)(cell % numLines[2])};
+			float sv[3], si[3];
+			scale(axisV, pos, sv);
+			scale(axisI, pos, si);
+			for (int n = 0; n < 3; ++n)
+			{
+				key.vi[n] = divide(key.vi[n], sv[n]);
+				key.iv[n] = divide(key.iv[n], si[n]);
+			}
+		}
+		return key;
+	};
+
 	std::vector<ShardMap> shards(numShards);
 	std::vector<std::mutex> shardLocks(numShards);
 	std::mutex uniqueLock;
@@ -307,38 +386,36 @@ void Operator_Vulkan::CompressOperator()
 
 	// Nor is there a point in starting where a sample of cells, spread over the
 	// grid, has hardly a set twice. The outcome decides about speed only.
-	if (maxTableKB > 0 && N > 2 * maxUnique)
+	auto hopeless = [&]()
 	{
+		if (maxTableKB == 0 || N <= 2 * maxUnique)
+			return false;
 		const size_t numSample = 8192, stride = N / numSample;
 		std::unordered_set<VulkanCoeffKey, VulkanCoeffKeyHash, VulkanCoeffKeyEq> sample(2 * numSample);
 		for (size_t i = 0; i < numSample; ++i)
 		{
 			const size_t cell = i * stride;
-			VulkanCoeffKey key;
-			for (int n = 0; n < 3; ++n)
-			{
-				key.vv[n] = vv_data[n * N + cell];
-				key.vi[n] = vi_data[n * N + cell];
-				key.ii[n] = ii_data[n * N + cell];
-				key.iv[n] = iv_data[n * N + cell];
-			}
-			sample.insert(key);
+			sample.insert(makeKey(cell));
 		}
-		tooMany = sample.size() > numSample * 9 / 10;
-	}
+		return sample.size() > numSample * 9 / 10;
+	};
+	tooMany = hopeless();
 
 	auto worker = [&](size_t startCell, size_t endCell)
 	{
 		VulkanCoeffKeyHash hasher;
+		VulkanCoeffKeyEq equal;
+		VulkanCoeffKey last{};
+		uint32_t lastIdx = 0;
+		bool haveLast = false;
 		for (size_t cell = startCell; (cell < endCell) && !tooMany.load(std::memory_order_relaxed); ++cell)
 		{
-			VulkanCoeffKey key;
-			for (int n = 0; n < 3; ++n)
+			const VulkanCoeffKey key = makeKey(cell);
+			// runs of equal cells are the rule
+			if (haveLast && equal(key, last))
 			{
-				key.vv[n] = vv_data[n * N + cell];
-				key.vi[n] = vi_data[n * N + cell];
-				key.ii[n] = ii_data[n * N + cell];
-				key.iv[n] = iv_data[n * N + cell];
+				m_OpIndex[cell] = lastIdx;
+				continue;
 			}
 
 			size_t h = hasher(key);
@@ -365,11 +442,16 @@ void Operator_Vulkan::CompressOperator()
 			}
 
 			m_OpIndex[cell] = idx;
+			last = key;
+			lastIdx = idx;
+			haveLast = true;
 		}
 	};
 
-	std::vector<std::thread> threads;
 	auto tBuildStart = std::chrono::steady_clock::now();
+	auto dedupe = [&]()
+	{
+	std::vector<std::thread> threads;
 	threads.reserve(numThreads > 0 ? numThreads - 1 : 0);
 	for (unsigned int t = 1; t < numThreads; ++t)
 	{
@@ -380,6 +462,19 @@ void Operator_Vulkan::CompressOperator()
 	worker(0, N / numThreads);
 	for (auto& th : threads)
 		th.join();
+	};
+	dedupe();
+	// More material sets than the short index can hold, or than fit the table:
+	// no gain left, so look at the plain coefficients.
+	if (factored && (tooMany || uniqueKeys.size() > 0x10000u || uniqueKeys.size() >= N))
+	{
+		factored = false;
+		uniqueKeys.clear();
+		for (auto& shard : shards)
+			shard.clear();
+		tooMany = hopeless();
+		dedupe();
+	}
 	auto tBuildEnd = std::chrono::steady_clock::now();
 
 	auto validateFinite = [](const std::vector<float>& values, const char* name)
@@ -437,6 +532,9 @@ void Operator_Vulkan::CompressOperator()
 	// Never expand: one entry per cell is the worst the identity mode can be.
 	m_Compressed = !tooMany && (m_numCompressed < N) && (tableBytes <= maxTableKB * 1024);
 
+	m_Factored = factored && m_Compressed;
+	if (factored && !m_Compressed)
+		throw std::logic_error("Operator_Vulkan: factored coefficients without a table");
 	if (!m_Compressed)
 	{
 		std::vector<VulkanCoeffKey>().swap(uniqueKeys);
@@ -468,7 +566,6 @@ void Operator_Vulkan::CompressOperator()
 	m_viComp.resize(3 * m_numCompressed);
 	m_iiComp.resize(3 * m_numCompressed);
 	m_ivComp.resize(3 * m_numCompressed);
-
 	auto writeCompRange = [&](size_t idxStart, size_t idxEnd)
 	{
 		for (size_t idx = idxStart; idx < idxEnd; ++idx)
@@ -508,6 +605,28 @@ void Operator_Vulkan::CompressOperator()
 	validateFinite(m_viComp, "VI");
 	validateFinite(m_iiComp, "II");
 	validateFinite(m_ivComp, "IV");
+	if (m_Factored)
+	{
+		// What a cell needs at once goes side by side: vv and vi of a set in
+		// the vi table, ii and iv in the iv table, each followed by its mesh
+		// factors. The other two tables are not read; the four stay of one size.
+		const size_t table = 6 * (size_t)m_numCompressed;
+		auto interleave = [&](std::vector<float>& a, std::vector<float>& b, const std::vector<float>& axis)
+		{
+			std::vector<float> both(table + numAxis);
+			for (size_t idx = 0; idx < m_numCompressed; ++idx)
+				for (int n = 0; n < 3; ++n)
+				{
+					both[6 * idx + 2 * n]     = a[n * m_numCompressed + idx];
+					both[6 * idx + 2 * n + 1] = b[n * m_numCompressed + idx];
+				}
+			std::copy(axis.begin(), axis.end(), both.begin() + table);
+			a.assign(both.size(), 0.0f);
+			b.swap(both);
+		};
+		interleave(m_vvComp, m_viComp, axisV);
+		interleave(m_iiComp, m_ivComp, axisI);
+	}
 	auto tPackEnd = std::chrono::steady_clock::now();
 	auto tCompressEnd = std::chrono::steady_clock::now();
 
@@ -525,7 +644,7 @@ void Operator_Vulkan::CompressOperator()
 	{
 		size_t origBytes = 4 * 3 * N * sizeof(float);
 		size_t compBytes = N * sizeof(uint32_t) + 4 * 3 * m_numCompressed * sizeof(float);
-		cout << "  Unique coefficient sets: " << m_numCompressed
+		cout << "  Unique coefficient sets: " << m_numCompressed << (m_Factored ? ", mesh factored out" : "")
 		     << " (compression ratio: " << (double)origBytes / compBytes << "x)" << endl;
 		cout << "  Original: " << (origBytes / (1024*1024)) << " MB -> Compressed: "
 		     << (compBytes / (1024*1024)) << " MB" << endl;

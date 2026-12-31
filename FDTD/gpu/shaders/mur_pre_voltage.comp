@@ -14,11 +14,11 @@
 
 layout(local_size_x = 256) in;
 
-layout(set=0, binding=0) buffer VoltBuf     { float volt[];      };
+layout(set=0, binding=0) readonly buffer VoltBuf     { float volt[];      };
 layout(set=0, binding=1) buffer MurNyPBuf   { float mur_nyP[];   };   // [numLinesP * numLinesPP]
 layout(set=0, binding=2) buffer MurNyPPBuf  { float mur_nyPP[];  };   // [numLinesP * numLinesPP]
-layout(set=0, binding=3) buffer CoeffNyPBuf { float coeff_nyP[]; };   // [numLinesP * numLinesPP]
-layout(set=0, binding=4) buffer CoeffNyPPBuf{ float coeff_nyPP[];};   // [numLinesP * numLinesPP]
+layout(set=0, binding=3) readonly buffer CoeffNyPBuf { float coeff_nyP[]; };   // [numLinesP * numLinesPP]
+layout(set=0, binding=4) readonly buffer CoeffNyPPBuf{ float coeff_nyPP[];};   // [numLinesP * numLinesPP]
 // V(shift) as read here, for update_voltages_mur.comp (all faces concatenated, like the rest)
 layout(set=0, binding=5) buffer VoldNyPBuf  { float vold_nyP[];  };
 layout(set=0, binding=6) buffer VoldNyPPBuf { float vold_nyPP[]; };

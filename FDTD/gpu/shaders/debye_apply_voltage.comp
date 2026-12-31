@@ -22,11 +22,11 @@ layout(local_size_x = 256) in;
 
 layout(set=0, binding=0) buffer VoltBuf   { float volt[];    };
 layout(set=0, binding=1) buffer PoleBuf   { float W[];       };  // [poles][3][count]
-layout(set=0, binding=2) buffer PreBuf    { float pre_ADE[]; };  // [3][count]
-layout(set=0, binding=3) buffer PosIdxBuf { uint  posIdx[];  };  // [3][count]: x,y,z indices
-layout(set=0, binding=4) buffer RelaxBuf  { float relax[];   };  // [poles][3][count], used by the pre pass
-layout(set=0, binding=5) buffer DriveBuf  { float drive[];   };  // [poles][3][count]
-layout(set=0, binding=6) buffer SolveBuf  { float solve[];   };  // [3][count]
+layout(set=0, binding=2) readonly buffer PreBuf    { float pre_ADE[]; };  // [3][count]
+layout(set=0, binding=3) readonly buffer PosIdxBuf { uint  posIdx[];  };  // [3][count]: x,y,z indices
+layout(set=0, binding=4) readonly buffer RelaxBuf  { float relax[];   };  // [poles][3][count], used by the pre pass
+layout(set=0, binding=5) readonly buffer DriveBuf  { float drive[];   };  // [poles][3][count]
+layout(set=0, binding=6) readonly buffer SolveBuf  { float solve[];   };  // [3][count]
 
 layout(push_constant) uniform PC {
     uint count;       // number of Debye cells

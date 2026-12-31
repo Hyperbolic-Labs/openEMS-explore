@@ -76,11 +76,15 @@ public:
 	const DeviceCaps& GetDeviceCaps() const { return m_caps; }
 	//! Width actually chosen for the compressed-operator index (8/16/32 bits).
 	uint32_t GetOpIdxBits() const { return m_opIdxBits; }
+	//! OPIDX_SPEC of the update shaders: the index width, and 64 for factored coefficients
+	uint32_t OpIdxSpec() const;
 
 	static Engine_Vulkan* New(const Operator* op);
 	//! Enable per-batch GPU timestamp profiling and fence-wait accounting.
 	static void SetEnableProfiling(bool enable) { s_enableProfiling = enable; }
 	static bool GetEnableProfiling() { return s_enableProfiling; }
+	//! The process ends right after this engine: leave its GPU objects to the driver.
+	static void SetProcessEnds();
 	//! Fast-fail probe that allocates and frees representative GPU buffers
 	//! for the given grid size before costly operator preparation begins.
 	//! strictCoeffReserve=true also reserves a conservative coefficient/index budget.
@@ -177,6 +181,8 @@ public:
 	void CommitSpeculative();
 	//! Wait for all in-flight GPU work to complete.
 	void DrainGPU() const;
+	//! Wait for the work submitted up to \a serial only (m_submitCount after its submit).
+	void WaitForSubmit(uint64_t serial) const;
 
 	// --- Field access (lazy sync from GPU) --------------------------------
 	// In a replay of an earlier timestep, the sample (in-batch sampling).
@@ -405,6 +411,7 @@ private:
 
 	// ---- Runtime configuration (static) ---------------------------------
 	static bool s_enableProfiling;
+	static bool s_processEnds;
 
 	// ---- Optional profiling ---------------------------------------------
 	bool m_profileEnabled = false;
@@ -920,6 +927,7 @@ private:
 		std::vector<unsigned int> probeTS, energyTS;
 		unsigned int start = 0, len = 0;
 		uint32_t half = 0;
+		uint64_t serial = 0; //!< m_submitCount after its last submit
 		bool endProbe = false, endEnergy = false;
 	};
 	BsBatch  m_bsSched;                //!< ScheduleBatchSamples(): the next batch
@@ -1063,7 +1071,11 @@ private:
 	void RecordDumpDFT(VkCommandBuffer cmd, DumpReg& d, uint32_t region, unsigned int ts);
 	//! Add stash half \a half of DFT dump \a d, timestep \a ts, to its sums: a
 	//! command of its own, queued behind whatever computes ahead.
-	void SubmitStashDFT(DumpReg& d, int half, unsigned int ts);
+	//! A stashed sample a dump has taken, not yet added to its sums.
+	struct StashDFT {size_t dump; int half; unsigned int ts;};
+	std::vector<StashDFT> m_stashPending;
+	void RecordStashDFTs(VkCommandBuffer cmd, int slot); //!< all of m_stashPending, into command slot \a slot
+	void FlushStashDFTs();                               //!< the same in a submit of its own
 	void CleanupDumps();
 };
 

@@ -140,6 +140,14 @@ openEMS::~openEMS()
 	Reset();
 }
 
+void openEMS::ResetAtExit()
+{
+#ifdef WITH_GPU
+	Engine_Vulkan::SetProcessEnds();
+#endif
+	Reset();
+}
+
 void openEMS::Reset()
 {
 	if (PA) PA->DeleteAll();
@@ -2530,12 +2538,21 @@ void openEMS::RunFDTD()
 			cur = std::move(ahead);
 			curStart = aheadStart;
 			haveAhead = false;
-			gpuEng->CommitSampledSpeculative();
 			currTS = cur.ends.back();
+			// Submit N+1 while N is still computing, so that the GPU does not
+			// wait for the host in between: a quarter of the run for a small
+			// grid with a dump every 50 timesteps. The host knows as much as
+			// after N, which it has not replayed there either; only an end
+			// criterion that relaxes with time is left to the later check.
+			const bool early = (!exactEndCrit || m_exactEndCriteria) && !bench;
+			if (early && (currTS < NrTS) && !planStale && !statusWaits && !gpuEng->DumpNeedsGPUAt(currTS)
+			    && !(aborted = CheckAbortCond()))
+				submit(currTS, cur.nextStep, &cur.nextPositions);
+			gpuEng->CommitSampledSpeculative();
 			gettimeofday(&currTime,NULL);
 			const bool relaxDue = exactEndCrit && !m_exactEndCriteria
 			                      && (CalcDiffTime(currTime,startTime) > EXACT_ENDCRIT_TIME);
-			if ((currTS < NrTS) && !planStale && !statusWaits && !relaxDue && !(bench && (currTS >= bench->Boundary()))
+			if (!early && (currTS < NrTS) && !planStale && !statusWaits && !relaxDue && !(bench && (currTS >= bench->Boundary()))
 			    && !gpuEng->DumpNeedsGPUAt(currTS) && !(aborted = CheckAbortCond()))
 				submit(currTS, bench ? bench->Clamp(cur.nextStep, currTS) : cur.nextStep, &cur.nextPositions);
 			gpuEng->CollectSampledBatch();

@@ -16,6 +16,8 @@
 */
 
 #include <iostream>
+#include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 
@@ -66,10 +68,22 @@ int main(int argc, const char* argv[])
 	EC = FDTD.SetupFDTD();
 	if (EC) return EC;
 	FDTD.RunFDTD();
+	// Files are closed and the GPU is idle after this. What is left are the
+	// destructors of the libraries, which take longer than a small simulation.
+#ifdef MPI_SUPPORT
+	FDTD.Reset();
+#else
+	FDTD.ResetAtExit();
+#endif
 
 #ifdef MPI_SUPPORT
 	FDTD.Reset(); //make sure everything is cleaned-up before calling MPI::Finalize()
 	MPI::Finalize();
+#else
+	cout.flush();
+	cerr.flush();
+	fflush(NULL);
+	std::_Exit(0);
 #endif
 
 	return 0;

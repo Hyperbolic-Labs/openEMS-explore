@@ -8,13 +8,13 @@
 
 layout(local_size_x = 256) in;
 
-layout(set=0, binding=0) buffer CurrBuf       { float curr[];         };
+layout(set=0, binding=0) readonly buffer CurrBuf       { float curr[];         };
 layout(set=0, binding=1) buffer CurrADEBuf    { float curr_ADE[];     };  // [3][count]
 layout(set=0, binding=2) buffer CurrLorADEBuf { float curr_Lor_ADE[]; };  // [3][count]
-layout(set=0, binding=3) buffer PosIdxBuf     { uint  posIdx[];       };  // [3][count]
-layout(set=0, binding=4) buffer IIntADEBuf    { float i_int_ADE[];    };  // [3][count]
-layout(set=0, binding=5) buffer IExtADEBuf    { float i_ext_ADE[];    };  // [3][count]
-layout(set=0, binding=6) buffer ILorADEBuf    { float i_Lor_ADE[];    };  // [3][count] coefficients
+layout(set=0, binding=3) readonly buffer PosIdxBuf     { uint  posIdx[];       };  // [3][count]
+layout(set=0, binding=4) readonly buffer IIntADEBuf    { float i_int_ADE[];    };  // [3][count]
+layout(set=0, binding=5) readonly buffer IExtADEBuf    { float i_ext_ADE[];    };  // [3][count]
+layout(set=0, binding=6) readonly buffer ILorADEBuf    { float i_Lor_ADE[];    };  // [3][count] coefficients
 
 layout(push_constant) uniform PC {
     uint count;
@@ -39,39 +39,34 @@ void main()
     uint pz = posIdx[2*count + gid];
     uint g_base = px * sYZ + py * Nz + pz;
 
+    // Loads of all three components before the first store, as in the update kernels.
+    vec3 ade = vec3(curr_ADE[gid], curr_ADE[count + gid], curr_ADE[2*count + gid]);
+    vec3 f   = vec3(curr[g_base], curr[N + g_base], curr[2*N + g_base]);
+    vec3 cInt = vec3(i_int_ADE[gid], i_int_ADE[count + gid], i_int_ADE[2*count + gid]);
+    vec3 cExt = vec3(i_ext_ADE[gid], i_ext_ADE[count + gid], i_ext_ADE[2*count + gid]);
+
     if (hasLorADE != 0)
     {
-        for (uint n = 0; n < 3; n++)
-        {
-            uint ade_idx = n * count + gid;
-            uint g_idx   = n * N + g_base;
-
-            float lor = curr_Lor_ADE[ade_idx];
-            float ade = curr_ADE[ade_idx];
-            float I   = curr[g_idx];
-
-            lor += i_Lor_ADE[ade_idx] * ade;
-            ade  = i_int_ADE[ade_idx] * ade;
-            ade += i_ext_ADE[ade_idx] * (I - lor);
-
-            curr_Lor_ADE[ade_idx] = lor;
-            curr_ADE[ade_idx]     = ade;
-        }
+        // Lorentz mode
+        vec3 lor = vec3(curr_Lor_ADE[gid], curr_Lor_ADE[count + gid], curr_Lor_ADE[2*count + gid]);
+        lor += vec3(i_Lor_ADE[gid], i_Lor_ADE[count + gid], i_Lor_ADE[2*count + gid]) * ade;
+        // Keep the operation order of Engine_Ext_LorentzMaterial.  The
+        // conducting-sheet coefficients rely on this recurrence being
+        // evaluated as two sequential float updates.
+        ade  = cInt * ade;
+        ade += cExt * (f - lor);
+        curr_Lor_ADE[gid]           = lor.x;
+        curr_Lor_ADE[count + gid]   = lor.y;
+        curr_Lor_ADE[2*count + gid] = lor.z;
     }
     else
     {
-        for (uint n = 0; n < 3; n++)
-        {
-            uint ade_idx = n * count + gid;
-            uint g_idx   = n * N + g_base;
-
-            float ade = curr_ADE[ade_idx];
-            float I   = curr[g_idx];
-
-            ade = i_int_ADE[ade_idx] * ade;
-            ade += i_ext_ADE[ade_idx] * I;
-
-            curr_ADE[ade_idx] = ade;
-        }
+        // Drude mode
+        ade  = cInt * ade;
+        ade += cExt * f;
     }
+
+    curr_ADE[gid]           = ade.x;
+    curr_ADE[count + gid]   = ade.y;
+    curr_ADE[2*count + gid] = ade.z;
 }

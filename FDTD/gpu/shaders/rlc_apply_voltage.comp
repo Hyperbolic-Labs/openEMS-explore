@@ -17,21 +17,21 @@
 layout(local_size_x = 256) in;
 
 layout(set=0, binding=0) buffer VoltBuf { float volt[];    };
-layout(set=0, binding=1) buffer IlBuf   { float v_Il[];    };  // [count]
+layout(set=0, binding=1) readonly buffer IlBuf   { float v_Il[];    };  // [count]
 layout(set=0, binding=2) buffer Vdn0Buf { float v_Vdn0[];  };  // [count]
-layout(set=0, binding=3) buffer Vdn1Buf { float v_Vdn1[];  };  // [count] (unused here but part of state)
-layout(set=0, binding=4) buffer Vdn2Buf { float v_Vdn2[];  };  // [count]
+layout(set=0, binding=3) readonly buffer Vdn1Buf { float v_Vdn1[];  };  // [count] (unused here but part of state)
+layout(set=0, binding=4) readonly buffer Vdn2Buf { float v_Vdn2[];  };  // [count]
 layout(set=0, binding=5) buffer Jn0Buf  { float v_Jn0[];   };  // [count]
 layout(set=0, binding=6) buffer Jn1Buf  { float v_Jn1[];   };  // [count]
 layout(set=0, binding=7) buffer Jn2Buf  { float v_Jn2[];   };  // [count]
-layout(set=0, binding=8) buffer LinIdxBuf { uint linIdx[];  };  // [count] pre-linearized: dir*N + x*Ny*Nz + y*Nz + z
-layout(set=0, binding=9)  buffer VvdBuf  { float v_vvd[];  };  // [count]
-layout(set=0, binding=10) buffer Vv2Buf  { float v_vv2[];  };  // [count]
-layout(set=0, binding=11) buffer Vj1Buf  { float v_vj1[];  };  // [count]
-layout(set=0, binding=12) buffer Vj2Buf  { float v_vj2[];  };  // [count]
-layout(set=0, binding=13) buffer Ib0Buf  { float v_ib0[];  };  // [count]
-layout(set=0, binding=14) buffer B1Buf   { float v_b1[];   };  // [count]
-layout(set=0, binding=15) buffer B2Buf   { float v_b2[];   };  // [count]
+layout(set=0, binding=8) readonly buffer LinIdxBuf { uint linIdx[];  };  // [count] pre-linearized: dir*N + x*Ny*Nz + y*Nz + z
+layout(set=0, binding=9)  readonly buffer VvdBuf  { float v_vvd[];  };  // [count]
+layout(set=0, binding=10) readonly buffer Vv2Buf  { float v_vv2[];  };  // [count]
+layout(set=0, binding=11) readonly buffer Vj1Buf  { float v_vj1[];  };  // [count]
+layout(set=0, binding=12) readonly buffer Vj2Buf  { float v_vj2[];  };  // [count]
+layout(set=0, binding=13) readonly buffer Ib0Buf  { float v_ib0[];  };  // [count]
+layout(set=0, binding=14) readonly buffer B1Buf   { float v_b1[];   };  // [count]
+layout(set=0, binding=15) readonly buffer B2Buf   { float v_b2[];   };  // [count]
 
 layout(push_constant) uniform PC {
     uint count;

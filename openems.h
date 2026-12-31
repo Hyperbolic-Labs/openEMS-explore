@@ -62,6 +62,8 @@ public:
 	virtual void RunFDTD();
 
 	void Reset();
+	//! Reset() for a process that ends right after it: the GPU objects are left to the driver.
+	void ResetAtExit();
 
 	void SetNumberOfTimeSteps(unsigned int val) {NrTS=val;}
 	void SetEnableDumps(bool val) {Enable_Dumps=val;}

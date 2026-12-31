@@ -63,7 +63,6 @@ void ProcessFieldsFD::InitProcess()
 	{
 		m_HDF5_Dump_File->SetCurrentGroup("/FieldData/FD");
 		m_HDF5_Dump_File->WriteAttribute("/FieldData/FD","frequency",m_FD_Samples);
-		m_HDF5_Dump_File->CloseFile(); // until DumpFDData()
 	}
 
 	//create data structures...

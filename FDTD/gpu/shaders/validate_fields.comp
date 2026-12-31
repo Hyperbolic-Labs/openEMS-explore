@@ -35,7 +35,12 @@ layout(push_constant) uniform PC {
 // narrow values are unpacked by hand, so no 8/16-bit storage feature is
 // required. Packing is little-endian within each dword: cell c occupies bits
 // [(c%k)*bits, +bits) of word c/k, matching the host-side packer.
-layout(constant_id = 0) const uint OPIDX_BITS = 32;
+layout(constant_id = 0) const uint OPIDX_SPEC = 32;
+const uint OPIDX_BITS = OPIDX_SPEC & 63u;
+// Flag 64: factored coefficients. The table holds what depends on the material,
+// and the mesh is in six arrays behind it, for x, y and z a length l and an
+// inverse width w per line (Operator_Vulkan::CompressOperator()).
+const bool FACTORED = (OPIDX_SPEC & 64u) != 0u;
 
 uint fetchOpIdx(uint cell)
 {
@@ -89,6 +94,12 @@ void main()
             float curl0 = cz0 - czm - cy0 + cym;
             float vv0 = vv_comp[oi];
             float vi0 = vi_comp[oi];
+            if (FACTORED)
+            {
+                uint Nx = N / sYZ;
+                vv0 = vi_comp[6u*oi];
+                vi0 = vi_comp[6u*oi + 1u] * vi_comp[6u*numComp + x] * (vi_comp[6u*numComp + 2u*Nx + Ny + y] * vi_comp[6u*numComp + 2u*(Nx + Ny) + Nz + z]);
+            }
             uint t = outputBase + 6u;
             bad[t + 0u] = floatBitsToUint(v0);
             bad[t + 1u] = floatBitsToUint(cz0);

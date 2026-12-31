@@ -30,11 +30,11 @@
 layout(local_size_x = 256) in;
 
 // --- Standard Yee bindings (same as update_voltages.comp) ---
-layout(set=0, binding=0) buffer VoltBuf   { float volt[];    };
-layout(set=0, binding=1) buffer CurrBuf   { float curr[];    };
-layout(set=0, binding=2) buffer OpIdxBuf  { uint  opIdx[];   };
-layout(set=0, binding=3) buffer VVBuf     { float vv_comp[]; };
-layout(set=0, binding=4) buffer VIBuf     { float vi_comp[]; };
+layout(set=0, binding=0) restrict buffer VoltBuf   { float volt[];    };
+layout(set=0, binding=1) restrict readonly buffer CurrBuf   { float curr[];    };
+layout(set=0, binding=2) restrict readonly buffer OpIdxBuf  { uint  opIdx[];   };
+layout(set=0, binding=3) restrict readonly buffer VVBuf     { float vv_comp[]; };
+layout(set=0, binding=4) restrict readonly buffer VIBuf     { float vi_comp[]; };
 
 // --- PML region metadata (small SSBO, ≤ 168 bytes) ---
 struct PMLRegion {
@@ -42,16 +42,16 @@ struct PMLRegion {
     uint sizeX,  sizeY,  sizeZ;
     uint fluxOffset;  // element offset to this region's component-0 block
 };
-layout(set=0, binding=5) buffer PMLInfoBuf {
+layout(set=0, binding=5) restrict readonly buffer PMLInfoBuf {
     PMLRegion pmlRegions[MAX_PML_REGIONS];
 };
 
 // --- Concatenated PML buffers (all regions back-to-back) ---
-layout(set=0, binding=6) buffer VoltFluxBuf { float volt_flux[];  };  // RW
-layout(set=0, binding=7) buffer PmlIdxBuf   { uint  pmlCoefIdx[]; };  // RO
-layout(set=0, binding=8) buffer PmlVVBuf    { float pml_vv[];     };  // RO
-layout(set=0, binding=9) buffer PmlVVFOBuf  { float pml_vvfo[];   };  // RO
-layout(set=0, binding=10) buffer PmlVVFNBuf { float pml_vvfn[];   };  // RO
+layout(set=0, binding=6) restrict buffer VoltFluxBuf { float volt_flux[];  };  // RW
+layout(set=0, binding=7) restrict readonly buffer PmlIdxBuf   { uint  pmlCoefIdx[]; };  // RO
+layout(set=0, binding=8) restrict readonly buffer PmlVVBuf    { float pml_vv[];     };  // RO
+layout(set=0, binding=9) restrict readonly buffer PmlVVFOBuf  { float pml_vvfo[];   };  // RO
+layout(set=0, binding=10) restrict readonly buffer PmlVVFNBuf { float pml_vvfn[];   };  // RO
 
 layout(push_constant) uniform PC {
     uint Nx, Ny, Nz, numComp;
@@ -70,7 +70,12 @@ layout(push_constant) uniform PC {
 // narrow values are unpacked by hand, so no 8/16-bit storage feature is
 // required. Packing is little-endian within each dword: cell c occupies bits
 // [(c%k)*bits, +bits) of word c/k, matching the host-side packer.
-layout(constant_id = 0) const uint OPIDX_BITS = 32;
+layout(constant_id = 0) const uint OPIDX_SPEC = 32;
+const uint OPIDX_BITS = OPIDX_SPEC & 63u;
+// Flag 64: factored coefficients. The table holds what depends on the material,
+// and the mesh is in six arrays behind it, for x, y and z a length l and an
+// inverse width w per line (Operator_Vulkan::CompressOperator()).
+const bool FACTORED = (OPIDX_SPEC & 64u) != 0u;
 
 uint fetchOpIdx(uint cell)
 {
@@ -148,12 +153,28 @@ void main()
     uint oi = fetchOpIdx(gid);
 
     // Fetch compressed Yee coefficients
-    float vv0 = vv_comp[oi];
-    float vi0 = vi_comp[oi];
-    float vv1 = vv_comp[numComp + oi];
-    float vi1 = vi_comp[numComp + oi];
-    float vv2 = vv_comp[2u * numComp + oi];
-    float vi2 = vi_comp[2u * numComp + oi];
+    float vv0, vi0, vv1, vi1, vv2, vi2;
+    if (FACTORED)
+    {
+        // one set is 24 bytes in a row; the mesh factors follow the last one
+        uint t = 6u*oi;
+        vv0 = vi_comp[t];      vi0 = vi_comp[t + 1u];
+        vv1 = vi_comp[t + 2u]; vi1 = vi_comp[t + 3u];
+        vv2 = vi_comp[t + 4u]; vi2 = vi_comp[t + 5u];
+        uint ax = 6u*numComp + x, ay = 6u*numComp + 2u*Nx + y, az = 6u*numComp + 2u*(Nx + Ny) + z;
+        float lx = vi_comp[ax], wx = vi_comp[ax + Nx];
+        float ly = vi_comp[ay], wy = vi_comp[ay + Ny];
+        float lz = vi_comp[az], wz = vi_comp[az + Nz];
+        vi0 *= lx * (wy * wz);
+        vi1 *= ly * (wz * wx);
+        vi2 *= lz * (wx * wy);
+    }
+    else
+    {
+        vv0 = vv_comp[oi];                 vi0 = vi_comp[oi];
+        vv1 = vv_comp[numComp + oi];       vi1 = vi_comp[numComp + oi];
+        vv2 = vv_comp[2u * numComp + oi];  vi2 = vi_comp[2u * numComp + oi];
+    }
 
     // Shifted neighbor indices for curl computation
     uint xm = max(x, 1u) - 1u;
@@ -178,84 +199,41 @@ void main()
                 - cx + curr[        base + ym*Nz + z];
 
     // ====================================================================
-    // Component 0 (x)
+    // All loads come before the first store. Written one component after the
+    // other, the loads of the next one have to wait for the stores of the one
+    // before (nothing tells the compiler that they do not overlap), and in a
+    // PML cell each is a chain of index, coefficients and flux: that made up
+    // half the run time of a small grid.
     // ====================================================================
+    uvec3 gi = uvec3(here, N + here, 2u*N + here);
+    vec3 vv = vec3(vv0, vv1, vv2);
+    vec3 drive = vec3(vi0 * curl0, vi1 * curl1, vi2 * curl2);
+    vec3 V = vec3(volt[gi.x], volt[gi.y], volt[gi.z]);
+
+    if (pmlIdx >= 0)
     {
-        uint gi = here;  // global field index (component 0)
+        uint l0 = pmlRegions[pmlIdx].fluxOffset + pmlLocal;
+        uvec3 li = uvec3(l0, l0 + pmlPN, l0 + 2u * pmlPN);
+        uvec3 ci = uvec3(fetchPmlIdx(li.x), fetchPmlIdx(li.y), fetchPmlIdx(li.z));
+        vec3 F   = vec3(volt_flux[li.x], volt_flux[li.y], volt_flux[li.z]);
+        vec3 pvv = vec3(pml_vv[ci.x], pml_vv[ci.y], pml_vv[ci.z]);
+        vec3 pfo = vec3(pml_vvfo[ci.x], pml_vvfo[ci.y], pml_vvfo[ci.z]);
+        vec3 pfn = vec3(pml_vvfn[ci.x], pml_vvfn[ci.y], pml_vvfn[ci.z]);
 
-        if (pmlIdx >= 0)
-        {
-            uint fo = pmlRegions[pmlIdx].fluxOffset;
-            uint li = fo + pmlLocal;  // component 0 index into concatenated flux
-            uint ci = fetchPmlIdx(li);
-
-            float V = volt[gi];
-            float F = volt_flux[li];
-
-            // Pre-voltage: compute partial, use old flux as Yee input
-            float f_help = pml_vv[ci] * V - pml_vvfo[ci] * F;
-            // Yee update on old flux value
-            float yee_result = fma(vv0, F, vi0 * curl0);
-            // Post-voltage: store new flux, compute final voltage
-            volt_flux[li] = yee_result;
-            volt[gi] = f_help + pml_vvfn[ci] * yee_result;
-        }
-        else
-        {
-            // Standard Yee update
-            volt[gi] = fma(vv0, volt[gi], vi0 * curl0);
-        }
+        // Pre-voltage: the partial result; the old flux is the Yee input
+        vec3 f_help = pvv * V - pfo * F;
+        // Yee update on the old flux
+        vec3 flux = fma(vv, F, drive);
+        // Post-voltage: store the new flux, compute the final voltage
+        V = f_help + pfn * flux;
+        volt_flux[li.x] = flux.x;
+        volt_flux[li.y] = flux.y;
+        volt_flux[li.z] = flux.z;
     }
+    else
+        V = fma(vv, V, drive);
 
-    // ====================================================================
-    // Component 1 (y)
-    // ====================================================================
-    {
-        uint gi = N + here;
-
-        if (pmlIdx >= 0)
-        {
-            uint fo = pmlRegions[pmlIdx].fluxOffset;
-            uint li = fo + pmlPN + pmlLocal;  // component 1 offset
-            uint ci = fetchPmlIdx(li);
-
-            float V = volt[gi];
-            float F = volt_flux[li];
-
-            float f_help = pml_vv[ci] * V - pml_vvfo[ci] * F;
-            float yee_result = fma(vv1, F, vi1 * curl1);
-            volt_flux[li] = yee_result;
-            volt[gi] = f_help + pml_vvfn[ci] * yee_result;
-        }
-        else
-        {
-            volt[gi] = fma(vv1, volt[gi], vi1 * curl1);
-        }
-    }
-
-    // ====================================================================
-    // Component 2 (z)
-    // ====================================================================
-    {
-        uint gi = 2u*N + here;
-
-        if (pmlIdx >= 0)
-        {
-            uint fo = pmlRegions[pmlIdx].fluxOffset;
-            uint li = fo + 2u * pmlPN + pmlLocal;  // component 2 offset
-            uint ci = fetchPmlIdx(li);
-
-            float V = volt[gi];
-            float F = volt_flux[li];
-
-            float f_help = pml_vv[ci] * V - pml_vvfo[ci] * F;
-            float yee_result = fma(vv2, F, vi2 * curl2);
-            volt_flux[li] = yee_result;
-            volt[gi] = f_help + pml_vvfn[ci] * yee_result;
-        }
-        else
-        {
-            volt[gi] = fma(vv2, volt[gi], vi2 * curl2);
-        }
-    }
+    volt[gi.x] = V.x;
+    volt[gi.y] = V.y;
+    volt[gi.z] = V.z;
 }

@@ -16,13 +16,13 @@
 
 layout(local_size_x = 256) in;
 
-layout(set=0, binding=0) buffer VoltBuf       { float volt[];         };
+layout(set=0, binding=0) readonly buffer VoltBuf       { float volt[];         };
 layout(set=0, binding=1) buffer VoltADEBuf    { float volt_ADE[];     };  // [3][count]
 layout(set=0, binding=2) buffer VoltLorADEBuf { float volt_Lor_ADE[]; };  // [3][count] (unused if Drude)
-layout(set=0, binding=3) buffer PosIdxBuf     { uint  posIdx[];       };  // [3][count]: x,y,z indices
-layout(set=0, binding=4) buffer VIntADEBuf    { float v_int_ADE[];    };  // [3][count]
-layout(set=0, binding=5) buffer VExtADEBuf    { float v_ext_ADE[];    };  // [3][count]
-layout(set=0, binding=6) buffer VLorADEBuf    { float v_Lor_ADE[];    };  // [3][count] coefficients
+layout(set=0, binding=3) readonly buffer PosIdxBuf     { uint  posIdx[];       };  // [3][count]: x,y,z indices
+layout(set=0, binding=4) readonly buffer VIntADEBuf    { float v_int_ADE[];    };  // [3][count]
+layout(set=0, binding=5) readonly buffer VExtADEBuf    { float v_ext_ADE[];    };  // [3][count]
+layout(set=0, binding=6) readonly buffer VLorADEBuf    { float v_Lor_ADE[];    };  // [3][count] coefficients
 
 layout(push_constant) uniform PC {
     uint count;       // number of dispersive cells for this order
@@ -48,44 +48,34 @@ void main()
     uint pz = posIdx[2*count + gid];     // pos[2][i]
     uint g_base = px * sYZ + py * Nz + pz;
 
+    // Loads of all three components before the first store, as in the update kernels.
+    vec3 ade = vec3(volt_ADE[gid], volt_ADE[count + gid], volt_ADE[2*count + gid]);
+    vec3 f   = vec3(volt[g_base], volt[N + g_base], volt[2*N + g_base]);
+    vec3 cInt = vec3(v_int_ADE[gid], v_int_ADE[count + gid], v_int_ADE[2*count + gid]);
+    vec3 cExt = vec3(v_ext_ADE[gid], v_ext_ADE[count + gid], v_ext_ADE[2*count + gid]);
+
     if (hasLorADE != 0)
     {
-        // Lorentz mode: 3 components
-        for (uint n = 0; n < 3; n++)
-        {
-            uint ade_idx = n * count + gid;
-            uint g_idx   = n * N + g_base;
-
-            float lor = volt_Lor_ADE[ade_idx];
-            float ade = volt_ADE[ade_idx];
-            float V   = volt[g_idx];
-
-            lor += v_Lor_ADE[ade_idx] * ade;
-            // Keep the operation order of Engine_Ext_LorentzMaterial.  The
-            // conducting-sheet coefficients rely on this recurrence being
-            // evaluated as two sequential float updates.
-            ade  = v_int_ADE[ade_idx] * ade;
-            ade += v_ext_ADE[ade_idx] * (V - lor);
-
-            volt_Lor_ADE[ade_idx] = lor;
-            volt_ADE[ade_idx]     = ade;
-        }
+        // Lorentz mode
+        vec3 lor = vec3(volt_Lor_ADE[gid], volt_Lor_ADE[count + gid], volt_Lor_ADE[2*count + gid]);
+        lor += vec3(v_Lor_ADE[gid], v_Lor_ADE[count + gid], v_Lor_ADE[2*count + gid]) * ade;
+        // Keep the operation order of Engine_Ext_LorentzMaterial.  The
+        // conducting-sheet coefficients rely on this recurrence being
+        // evaluated as two sequential float updates.
+        ade  = cInt * ade;
+        ade += cExt * (f - lor);
+        volt_Lor_ADE[gid]           = lor.x;
+        volt_Lor_ADE[count + gid]   = lor.y;
+        volt_Lor_ADE[2*count + gid] = lor.z;
     }
     else
     {
-        // Drude mode: 3 components
-        for (uint n = 0; n < 3; n++)
-        {
-            uint ade_idx = n * count + gid;
-            uint g_idx   = n * N + g_base;
-
-            float ade = volt_ADE[ade_idx];
-            float V   = volt[g_idx];
-
-            ade = v_int_ADE[ade_idx] * ade;
-            ade += v_ext_ADE[ade_idx] * V;
-
-            volt_ADE[ade_idx] = ade;
-        }
+        // Drude mode
+        ade  = cInt * ade;
+        ade += cExt * f;
     }
+
+    volt_ADE[gid]           = ade.x;
+    volt_ADE[count + gid]   = ade.y;
+    volt_ADE[2*count + gid] = ade.z;
 }

@@ -14,9 +14,9 @@ layout(local_size_x = 256) in;
 
 layout(set=0, binding=0) buffer CurrBuf     { float curr[];      };
 layout(set=0, binding=1) buffer CurrFluxBuf { float curr_flux[];  };
-layout(set=0, binding=2) buffer PmlIdxBuf   { uint  pmlCoefIdx[]; };
-layout(set=0, binding=3) buffer IIBuf       { float pml_ii[];    };
-layout(set=0, binding=4) buffer IIFOBuf     { float pml_iifo[];  };
+layout(set=0, binding=2) readonly buffer PmlIdxBuf   { uint  pmlCoefIdx[]; };
+layout(set=0, binding=3) readonly buffer IIBuf       { float pml_ii[];    };
+layout(set=0, binding=4) readonly buffer IIFOBuf     { float pml_iifo[];  };
 
 layout(push_constant) uniform PC {
     uint Nx, Ny, Nz;

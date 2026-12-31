@@ -15,10 +15,10 @@
 
 layout(local_size_x = 256) in;
 
-layout(set=0, binding=0) buffer VoltBuf   { float volt[];     };
-layout(set=0, binding=1) buffer CurrBuf   { float curr[];     };
-layout(set=0, binding=2) buffer IdxBuf    { uint  probeIdx[]; };  // pre-linearized indices
-layout(set=0, binding=3) buffer FieldBuf  { uint  fieldSel[]; };  // 0 = volt, 1 = curr
+layout(set=0, binding=0) readonly buffer VoltBuf   { float volt[];     };
+layout(set=0, binding=1) readonly buffer CurrBuf   { float curr[];     };
+layout(set=0, binding=2) readonly buffer IdxBuf    { uint  probeIdx[]; };  // pre-linearized indices
+layout(set=0, binding=3) readonly buffer FieldBuf  { uint  fieldSel[]; };  // 0 = volt, 1 = curr
 layout(set=0, binding=4) buffer OutputBuf { float probeOut[]; };  // compact output
 
 layout(push_constant) uniform PC {

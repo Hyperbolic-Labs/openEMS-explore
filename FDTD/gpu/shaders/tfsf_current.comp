@@ -9,11 +9,11 @@
 layout(local_size_x = 256) in;
 
 layout(set=0, binding=0) buffer FieldBuf  { float field[];  };
-layout(set=0, binding=1) buffer AmpBuf    { float amp[];    };
-layout(set=0, binding=2) buffer DeltaBuf  { float delta[];  };
-layout(set=0, binding=3) buffer IdxBuf    { uint  linIdx[]; };
-layout(set=0, binding=4) buffer DelayBuf  { uint  delay[];  };
-layout(set=0, binding=5) buffer SignalBuf { float signal[]; };  // voltage signal
+layout(set=0, binding=1) readonly buffer AmpBuf    { float amp[];    };
+layout(set=0, binding=2) readonly buffer DeltaBuf  { float delta[];  };
+layout(set=0, binding=3) readonly buffer IdxBuf    { uint  linIdx[]; };
+layout(set=0, binding=4) readonly buffer DelayBuf  { uint  delay[];  };
+layout(set=0, binding=5) readonly buffer SignalBuf { float signal[]; };  // voltage signal
 
 layout(push_constant) uniform PC {
     uint count;

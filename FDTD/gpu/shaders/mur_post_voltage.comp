@@ -9,11 +9,11 @@
 
 layout(local_size_x = 256) in;
 
-layout(set=0, binding=0) buffer VoltBuf     { float volt[];      };
+layout(set=0, binding=0) readonly buffer VoltBuf     { float volt[];      };
 layout(set=0, binding=1) buffer MurNyPBuf   { float mur_nyP[];   };
 layout(set=0, binding=2) buffer MurNyPPBuf  { float mur_nyPP[];  };
-layout(set=0, binding=3) buffer CoeffNyPBuf { float coeff_nyP[]; };
-layout(set=0, binding=4) buffer CoeffNyPPBuf{ float coeff_nyPP[];};
+layout(set=0, binding=3) readonly buffer CoeffNyPBuf { float coeff_nyP[]; };
+layout(set=0, binding=4) readonly buffer CoeffNyPPBuf{ float coeff_nyPP[];};
 
 layout(push_constant) uniform PC {
     uint Nx, Ny, Nz;

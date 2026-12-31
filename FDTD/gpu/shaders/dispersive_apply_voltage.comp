@@ -9,8 +9,8 @@
 layout(local_size_x = 256) in;
 
 layout(set=0, binding=0) buffer VoltBuf    { float volt[];     };
-layout(set=0, binding=1) buffer VoltADEBuf { float volt_ADE[]; }; // [3][count]
-layout(set=0, binding=2) buffer PosIdxBuf  { uint  posIdx[];   }; // [3][count]
+layout(set=0, binding=1) readonly buffer VoltADEBuf { float volt_ADE[]; }; // [3][count]
+layout(set=0, binding=2) readonly buffer PosIdxBuf  { uint  posIdx[];   }; // [3][count]
 
 layout(push_constant) uniform PC {
     uint count;
@@ -36,11 +36,10 @@ void main()
     uint pz = posIdx[2*count + gid];
     uint g_base = px * sYZ + py * Nz + pz;
 
-    for (uint n = 0; n < 3; n++)
-    {
-        uint ade_idx = n * count + gid;
-        uint g_idx   = n * N + g_base;
-
-        volt[g_idx] -= volt_ADE[ade_idx];
-    }
+    // Loads of all three components before the first store, as in the update kernels.
+    vec3 f = vec3(volt[g_base], volt[N + g_base], volt[2*N + g_base]);
+    f -= vec3(volt_ADE[gid], volt_ADE[count + gid], volt_ADE[2*count + gid]);
+    volt[g_base]       = f.x;
+    volt[N + g_base]   = f.y;
+    volt[2*N + g_base] = f.z;
 }

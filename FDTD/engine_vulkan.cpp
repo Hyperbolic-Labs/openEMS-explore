@@ -55,6 +55,8 @@ using std::cout;
 using std::endl;
 
 bool Engine_Vulkan::s_enableProfiling = false;
+bool Engine_Vulkan::s_processEnds = false;
+void Engine_Vulkan::SetProcessEnds() { s_processEnds = true; }
 const char* const Engine_Vulkan::s_profileStageNames[Engine_Vulkan::PROFILE_STAGES] = {
 	"pre-V ext", "Yee V", "post-V ext", "V apply+exc", "pre-I ext", "Yee I", "post-I+exc"};
 
@@ -313,6 +315,10 @@ size_t ChooseComputeDevice(const std::vector<VulkanComputeDevice>& devices, bool
 }
 } // namespace
 
+// The instance of a passed preflight, for the engine to go on with. Creating
+// one loads the drivers, tens of milliseconds that a small model feels.
+static VkInstance s_preflightInstance = VK_NULL_HANDLE;
+
 bool Engine_Vulkan::PreflightAllocationForGrid(unsigned int Nx, unsigned int Ny, unsigned int Nz,
                                                bool strictCoeffReserve, std::string* errMsg)
 {
@@ -470,6 +476,8 @@ bool Engine_Vulkan::PreflightAllocationForGrid(unsigned int Nx, unsigned int Ny,
 				return fail("Vulkan preflight: strict coefficient reserve failed (GPU memory likely insufficient)");
 		}
 
+		if (s_preflightInstance == VK_NULL_HANDLE)
+			std::swap(s_preflightInstance, instance);
 		cleanup();
 		return true;
 	}
@@ -786,7 +794,10 @@ void Engine_Vulkan::InitVulkan()
 	VkInstanceCreateInfo instInfo{};
 	instInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
 	instInfo.pApplicationInfo = &appInfo;
-	VK_CHECK(vkCreateInstance(&instInfo, nullptr, &m_instance));
+	m_instance = s_preflightInstance;
+	s_preflightInstance = VK_NULL_HANDLE;
+	if (m_instance == VK_NULL_HANDLE)
+		VK_CHECK(vkCreateInstance(&instInfo, nullptr, &m_instance));
 
 	// --- Physical device ---
 	bool sawBelowBaseline = false;
@@ -1179,6 +1190,12 @@ bool Engine_Vulkan::TryCreateBufferWithMemory(VkDeviceSize size, VkBufferUsageFl
 	return true;
 }
 
+uint32_t Engine_Vulkan::OpIdxSpec() const
+{
+	const Operator_Vulkan* opVk = dynamic_cast<const Operator_Vulkan*>(Op);
+	return m_opIdxBits | (opVk->IsFactored() ? 64u : 0u);
+}
+
 void Engine_Vulkan::CreateBuffers()
 {
 	size_t N = (size_t)numLines[0] * numLines[1] * numLines[2];
@@ -1237,7 +1254,7 @@ void Engine_Vulkan::CreateBuffers()
 		// Round up to whole dwords: fetchOpIdx() always loads a full dword.
 		m_opIndexBufSize = (VkDeviceSize)((N + opIdxPerWord - 1) / opIdxPerWord) * sizeof(uint32_t);
 	}
-	m_coeffCompBufSize = 3 * numComp * sizeof(float);
+	m_coeffCompBufSize = opVk->GetCompFloats() * sizeof(float);
 	CreateBufferWithMemory(m_opIndexBufSize,  devRO, dLoc, m_opIndexBuf,  m_opIndexMem);
 	CreateBufferWithMemory(m_coeffCompBufSize, devRO, dLoc, m_vvCompBuf, m_vvCompMem);
 	CreateBufferWithMemory(m_coeffCompBufSize, devRO, dLoc, m_viCompBuf, m_viCompMem);
@@ -1393,7 +1410,7 @@ void Engine_Vulkan::CreatePipelines()
 	// specialize both here; the driver folds fetchOpIdx()/fetchPmlIdx() to a
 	// single path at pipeline creation. A shader that declares neither, or only
 	// one, simply ignores the entries it does not use.
-	const uint32_t idxBits[2] = {m_opIdxBits, m_pmlIdxBits};
+	const uint32_t idxBits[2] = {OpIdxSpec(), m_pmlIdxBits};
 	VkSpecializationMapEntry opIdxSpecEntry[2] = {
 		{0, 0 * sizeof(uint32_t), sizeof(uint32_t)},
 		{1, 1 * sizeof(uint32_t), sizeof(uint32_t)},
@@ -1953,7 +1970,7 @@ void Engine_Vulkan::CreateExtensionPipelines()
 	// specialize both here; the driver folds fetchOpIdx()/fetchPmlIdx() to a
 	// single path at pipeline creation. A shader that declares neither, or only
 	// one, simply ignores the entries it does not use.
-	const uint32_t idxBits[2] = {m_opIdxBits, m_pmlIdxBits};
+	const uint32_t idxBits[2] = {OpIdxSpec(), m_pmlIdxBits};
 	VkSpecializationMapEntry opIdxSpecEntry[2] = {
 		{0, 0 * sizeof(uint32_t), sizeof(uint32_t)},
 		{1, 1 * sizeof(uint32_t), sizeof(uint32_t)},
@@ -3039,7 +3056,7 @@ void Engine_Vulkan::SetupMurFusion()
 	pli.pPushConstantRanges    = &pcRange;
 	VK_CHECK(vkCreatePipelineLayout(m_device, &pli, nullptr, &m_murFusedPipeLayout));
 
-	const uint32_t spec[2] = {m_opIdxBits, nFaces};
+	const uint32_t spec[2] = {OpIdxSpec(), nFaces};
 	VkSpecializationMapEntry specEntry[2] = {
 		{0, 0 * sizeof(uint32_t), sizeof(uint32_t)},
 		{1, 1 * sizeof(uint32_t), sizeof(uint32_t)},
@@ -4091,7 +4108,7 @@ void Engine_Vulkan::RecordBatchSample(VkCommandBuffer cmd, uint32_t ts, uint32_t
 
 void Engine_Vulkan::SubmitSampled(unsigned int nTS, bool endProbe, bool endEnergy)
 {
-	if (m_speculativeTS != 0 || !m_bsSubmitted.empty())
+	if (m_speculativeTS != 0 || m_bsSubmitted.size() > 1)
 		throw std::logic_error("in-batch sampling: a sampled batch submitted while another computes ahead");
 	BsBatch b;
 	b.probeTS.swap(m_bsSched.probeTS);
@@ -4142,6 +4159,7 @@ void Engine_Vulkan::SubmitSampled(unsigned int nTS, bool endProbe, bool endEnerg
 	}
 	m_bsRecording = false;
 	m_bsNextHalf ^= 1u;
+	b.serial = m_submitCount;
 	m_bsSubmitted.push_back(std::move(b));
 }
 
@@ -4161,10 +4179,15 @@ bool Engine_Vulkan::IterateSampledTS(unsigned int iterTS)
 
 void Engine_Vulkan::SubmitSampledSpeculative(unsigned int nTS, bool endProbe, bool endEnergy)
 {
-	const unsigned int savedTS = numTS;
+	// It starts where the batch in flight ends, if there is one: the GPU then
+	// goes from one to the next without waiting for the host. That batch has
+	// the ring's other half, and the one before it has been collected.
+	const unsigned int savedTS = numTS, aheadTS = m_speculativeTS;
+	numTS += aheadTS;
+	m_speculativeTS = 0;
 	SubmitSampled(nTS, endProbe, endEnergy);
 	numTS = savedTS;
-	m_speculativeTS = nTS;
+	m_speculativeTS = aheadTS + nTS;
 }
 
 void Engine_Vulkan::CommitSampledSpeculative()
@@ -4173,13 +4196,13 @@ void Engine_Vulkan::CommitSampledSpeculative()
 		throw std::logic_error("in-batch sampling: no batch to commit");
 	if (m_bsHaveCommitted)
 		throw std::logic_error("in-batch sampling: a batch committed before the one before was collected");
-	// The only work in flight.
-	DrainGPU();
+	// The next one may be in flight as well, and goes on.
+	WaitForSubmit(m_bsSubmitted.front().serial);
 	m_bsCommitted = std::move(m_bsSubmitted.front());
 	m_bsSubmitted.pop_front();
 	m_bsHaveCommitted = true;
 	numTS += m_bsCommitted.len;
-	m_speculativeTS = 0;
+	m_speculativeTS -= m_bsCommitted.len;
 }
 
 void Engine_Vulkan::CollectSampledBatch()
@@ -4386,11 +4409,22 @@ static void WaitFence(VkDevice device, VkFence fence)
 
 void Engine_Vulkan::DrainGPU() const
 {
+	WaitForSubmit(UINT64_MAX);
+}
+
+void Engine_Vulkan::WaitForSubmit(uint64_t serial) const
+{
 	if (m_gpuDrained) return;  // Already drained — skip redundant fence syscalls
+	bool newer = false;
 	for (int i = 0; i < CMD_RING_SIZE; ++i)
 	{
 		if (m_gpuInFlight[i])
 		{
+			if (m_submitSerial[i] > serial)
+			{
+				newer = true;
+				continue;
+			}
 			auto t0 = std::chrono::steady_clock::now();
 			WaitFence(m_device, m_fences[i]);
 			auto t1 = std::chrono::steady_clock::now();
@@ -4402,7 +4436,7 @@ void Engine_Vulkan::DrainGPU() const
 			m_gpuInFlight[i] = false;
 		}
 	}
-	m_gpuDrained = true;
+	m_gpuDrained = !newer;
 }
 
 void Engine_Vulkan::SyncFieldsToHost() const
@@ -4966,7 +5000,16 @@ bool Engine_Vulkan::AddDumpDFTSample(int id, unsigned int ts)
 	for (int half = 0; half < 2; ++half)
 		if (d.stash.buffer && (d.stashTS[half] == ts))
 		{
-			SubmitStashDFT(d, half, ts);
+			// Added by the next batch, before anything else in it: a submit
+			// for each dump and timestep took a quarter of the run on a small
+			// grid with 21 dumps. A dump has one weight region per batch.
+			for (const StashDFT& p : m_stashPending)
+				if (p.dump == (size_t)id)
+				{
+					FlushStashDFTs();
+					break;
+				}
+			m_stashPending.push_back({(size_t)id, half, ts});
 			d.stashTS[half] = UINT_MAX;
 			return true;
 		}
@@ -4991,11 +5034,41 @@ bool Engine_Vulkan::AddDumpDFTSample(int id, unsigned int ts)
 	return true;
 }
 
-void Engine_Vulkan::SubmitStashDFT(DumpReg& d, int half, unsigned int ts)
+void Engine_Vulkan::RecordStashDFTs(VkCommandBuffer cmd, int slot)
 {
+	// The weight regions are the command slot's, free until the slot's fence.
+	// The dumps have sums of their own, so none waits for another.
+	CmdDumpBarrier(cmd);
+	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_dumpDFTPipeline);
+	for (const StashDFT& p : m_stashPending)
+	{
+		DumpReg& d = m_dumps[p.dump];
+		const uint32_t weightOff = (uint32_t)slot * m_dumpFreqs + d.weightOff;
+		d.weights(p.ts, m_dumpWeightMapped + weightOff);
+		// The stash as a field: lines[a] * NyNz + lines[b] * Nz + lines[c] is the
+		// footprint index of (a, b, c) in half p, and n * N that of component n.
+		DumpPC pc = DumpPushConstants(d);
+		pc.lineOff = d.stashLineOff[p.half];
+		pc.curr = 0;
+		pc.NyNz = d.n[1] * d.n[2];
+		pc.Nz = d.n[2];
+		pc.N = d.n[0] * d.n[1] * d.n[2];
+		pc.weightOff = weightOff;
+		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_dumpPipeLayout, 0, 1, &d.stashSumSet, 0, nullptr);
+		vkCmdPushConstants(cmd, m_dumpPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(DumpPC), &pc);
+		vkCmdDispatch(cmd, (d.count + 255) / 256, 1, 1);
+		++d.samples;
+	}
+	CmdDumpBarrier(cmd);
+	m_stashPending.clear();
+}
+
+void Engine_Vulkan::FlushStashDFTs()
+{
+	if (m_stashPending.empty())
+		return;
 	// Into the command ring without waiting: it runs after the batch that
-	// computes ahead, which neither reads the sums nor writes this half.  Its
-	// weight region is its command slot's, free until the slot's fence.
+	// computes ahead, which neither reads the sums nor writes these halves.
 	const int slot = m_cmdIdx;
 	if (m_gpuInFlight[slot])
 	{
@@ -5010,24 +5083,7 @@ void Engine_Vulkan::SubmitStashDFT(DumpReg& d, int half, unsigned int ts)
 	bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 	vkResetCommandBuffer(cmd, 0);
 	VK_CHECK(vkBeginCommandBuffer(cmd, &bi));
-	CmdDumpBarrier(cmd);
-	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_dumpDFTPipeline);
-	const uint32_t weightOff = (uint32_t)slot * m_dumpFreqs + d.weightOff;
-	d.weights(ts, m_dumpWeightMapped + weightOff);
-	// The stash as a field: lines[a] * NyNz + lines[b] * Nz + lines[c] is the
-	// footprint index of (a, b, c) in half p, and n * N that of component n.
-	DumpPC pc = DumpPushConstants(d);
-	pc.lineOff = d.stashLineOff[half];
-	pc.curr = 0;
-	pc.NyNz = d.n[1] * d.n[2];
-	pc.Nz = d.n[2];
-	pc.N = d.n[0] * d.n[1] * d.n[2];
-	pc.weightOff = weightOff;
-	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_dumpPipeLayout, 0, 1, &d.stashSumSet, 0, nullptr);
-	vkCmdPushConstants(cmd, m_dumpPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(DumpPC), &pc);
-	vkCmdDispatch(cmd, (d.count + 255) / 256, 1, 1);
-	++d.samples;
-	CmdDumpBarrier(cmd);
+	RecordStashDFTs(cmd, slot);
 	VK_CHECK(vkEndCommandBuffer(cmd));
 
 	VkSubmitInfo si{};
@@ -5049,6 +5105,7 @@ bool Engine_Vulkan::ReadDumpDFT(int id, std::vector<std::complex<float>>& sums, 
 	if (id < 0 || id >= (int)m_dumps.size() || !m_dumps[id].dft)
 		return false;
 	DumpReg& d = m_dumps[id];
+	FlushStashDFTs();
 	DrainGPU();
 	EnsureDumpResources();
 	if (!d.recorded.empty())
@@ -5296,7 +5353,14 @@ void Engine_Vulkan::TileGeometry(uint64_t& planeBytes, uint64_t& tableBytes,
 	const uint64_t plane     = (uint64_t)numLines[1] * numLines[2];
 	const uint64_t cellBytes = 24 + ((m_opIdxBits == 0) ? 48 : m_opIdxBits / 8);
 	tableBytes = (m_opIdxBits == 0) ? 0 : 4 * (uint64_t)m_coeffCompBufSize;
-	planeBytes = plane * cellBytes;
+	// A PML cell streams its two fluxes and three coefficient indices as well.
+	// Next to a factored operator that is more than its fields, and on a
+	// typical antenna model over half of the cells are PML.
+	uint64_t pmlCells = 0;
+	for (const auto& u : m_gpuUPML)
+		pmlCells += u.totalCells;
+	const uint64_t pmlBytes = pmlCells * (24 + 3 * m_pmlIdxBits / 8);
+	planeBytes = plane * cellBytes + pmlBytes / numLines[0];
 	totalBytes = planeBytes * (uint64_t)numLines[0] + tableBytes;
 }
 
@@ -5410,9 +5474,8 @@ TemporalBlockingPlan Engine_Vulkan::PlanTemporalBlocking(const TemporalBlockingR
 	// On a small Infinity Cache a flat sweep falls off a cliff as soon as the
 	// grid outgrows it, and a tile of 3/4 of it stays above: on an RX 6600
 	// (32 MB) 1.2-1.3 GC/s flat and 2.0-2.1 GC/s blocked from 0.7 to 1.6 M
-	// cells, 2.0 GC/s flat below. It engages at 7/8 of the cache: the PML's own
-	// arrays are not counted. The cards of 96 MB and more keep the 64 MB
-	// tiles and the threshold measured on them.
+	// cells, 2.0 GC/s flat below. It engages at 7/8 of the cache. The cards of
+	// 96 MB and more keep the 64 MB tiles and the threshold measured on them.
 	const unsigned int cacheMB = integrated ? 0 : DiscreteCacheMB(props);
 	const bool smallCache = isAuto && (target == 0) && (cacheMB > 0) && (cacheMB < 96);
 	if (smallCache)
@@ -5452,6 +5515,13 @@ TemporalBlockingPlan Engine_Vulkan::PlanTemporalBlocking(const TemporalBlockingR
 	}
 	// a grid just over the cache still needs two tiles
 	if (smallCache && req.W == 0 && W > (NX + 1) / 2) W = (NX + 1) / 2;
+	// Tiles of one width: a short tail is folded into its neighbour below, and
+	// the tile that makes may be half as large again as the target.
+	if (smallCache && req.W == 0 && W < NX)
+	{
+		const int tiles = (NX + W - 1) / W;
+		W = (NX + tiles - 1) / tiles;
+	}
 	if (W > NX) W = NX;
 
 	// W >= 2k is a hard constraint of the geometry: a core narrows by one line
@@ -6325,6 +6395,10 @@ bool Engine_Vulkan::IterateTS(unsigned int iterTS)
 		}
 	}
 
+	// A batch that adds dump samples itself needs its slot's weight regions.
+	if (!m_bsRecording)
+		FlushStashDFTs();
+
 	// The steady-state checks this batch computes, and room for them.
 	ScheduleSteadyStateChecks(iterTS);
 
@@ -6373,6 +6447,11 @@ bool Engine_Vulkan::IterateTS(unsigned int iterTS)
 		vkCmdResetQueryPool(cmd, m_stageQueryPool, qStage, m_stageQueriesPerSlot);
 		vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_stageQueryPool, qStage++);
 	}
+
+	// The stashed samples of the batch replayed last, before this one's
+	// gather writes into the same half.
+	if (!m_stashPending.empty())
+		RecordStashDFTs(cmd, m_cmdIdx);
 
 	// Append all FDTD timesteps
 	// ================= Trapezoidal temporal blocking ==================
@@ -7045,6 +7124,12 @@ void Engine_Vulkan::CleanupVulkan()
 {
 	if (m_device == VK_NULL_HANDLE) return;
 	vkDeviceWaitIdle(m_device);
+	if (s_processEnds && !m_profileEnabled)
+	{
+		// destroying them one by one takes 40 ms
+		m_device = VK_NULL_HANDLE;
+		return;
+	}
 
 	// Field-dump gather ring, DFT sums and pipelines
 	CleanupDumps();
@@ -7525,7 +7610,7 @@ void Engine_Vulkan::SetupFusedUPML()
 	// specialize both here; the driver folds fetchOpIdx()/fetchPmlIdx() to a
 	// single path at pipeline creation. A shader that declares neither, or only
 	// one, simply ignores the entries it does not use.
-	const uint32_t idxBits[2] = {m_opIdxBits, m_pmlIdxBits};
+	const uint32_t idxBits[2] = {OpIdxSpec(), m_pmlIdxBits};
 	VkSpecializationMapEntry opIdxSpecEntry[2] = {
 		{0, 0 * sizeof(uint32_t), sizeof(uint32_t)},
 		{1, 1 * sizeof(uint32_t), sizeof(uint32_t)},
@@ -7757,7 +7842,7 @@ void Engine_Vulkan::SetupGPU_FieldValidation()
 	// specialize both here; the driver folds fetchOpIdx()/fetchPmlIdx() to a
 	// single path at pipeline creation. A shader that declares neither, or only
 	// one, simply ignores the entries it does not use.
-	const uint32_t idxBits[2] = {m_opIdxBits, m_pmlIdxBits};
+	const uint32_t idxBits[2] = {OpIdxSpec(), m_pmlIdxBits};
 	VkSpecializationMapEntry opIdxSpecEntry[2] = {
 		{0, 0 * sizeof(uint32_t), sizeof(uint32_t)},
 		{1, 1 * sizeof(uint32_t), sizeof(uint32_t)},
