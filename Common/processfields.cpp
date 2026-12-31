@@ -164,6 +164,7 @@ void ProcessFields::InitProcess()
 	{
 		delete m_HDF5_Dump_File;
 		m_HDF5_Dump_File = new HDF5_File_Writer(m_filename+".h5");
+		m_HDF5_Dump_File->SetKeepOpen(true); // opening it for every write is slow on Windows
 
 		#ifdef OUTPUT_IN_DRAWINGUNITS
 		double discScaling = 1;

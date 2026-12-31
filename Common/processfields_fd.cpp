@@ -67,6 +67,7 @@ void ProcessFieldsFD::InitProcess()
 	{
 		m_HDF5_Dump_File->SetCurrentGroup("/FieldData/FD");
 		m_HDF5_Dump_File->WriteAttribute("/FieldData/FD","frequency",m_FD_Samples);
+		m_HDF5_Dump_File->Close(); // until DumpFDData()
 	}
 
 	//create data structures...
@@ -265,6 +266,7 @@ void ProcessFieldsFD::DumpFDData()
 			else if (m_HDF5_Dump_File->WriteAttribute("/FieldData/FD/"+ss.str(), "frequency", m_FD_Samples.at(n))==false)
 				cerr << "ProcessFieldsFD::Process: can't dump to file...! " << endl;
 		}
+		m_HDF5_Dump_File->Close();
 		return;
 	}
 

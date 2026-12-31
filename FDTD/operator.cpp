@@ -913,9 +913,6 @@ bool Operator::SetGeometryCSX(ContinuousStructure* geo)
 	// a mesh line closer to a primitive's surface than this lies on it, e.g. for the single
 	// precision coordinates of an STL file or coordinates rounded in the XML; an operator of a
 	// multi grid sets it again, the smallest wins
-	double tol = 1e-3*GetMinMeshStep();
-	if (tol>0 && (CSX->GetDrawingTolerance()<=0 || tol<CSX->GetDrawingTolerance()))
-		CSX->SetDrawingTolerance(tol);
 	return true;
 }
 

@@ -27,10 +27,66 @@
 #define GIT_VERSION "unknown:compiled@" __DATE__
 #endif
 
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#include <cstring>
+#include <vector>
+#endif
+
 using namespace std;
+
+#ifdef _WIN32
+//! Keep the threads on the cores that share the largest L3 cache.
+/*!
+	On a CPU whose L3 caches differ in size, as a Ryzen 9 7950X3D with 96 and 32 MB,
+	threads spread over both wait for the slower half and for each other's cache lines.
+	Nothing is done if the caches are alike, if the process is restricted to some cores
+	already, or if a number of threads is asked for that the cores do not have.
+*/
+static void PreferLargestCache(int argc, const char* argv[])
+{
+	DWORD_PTR mine = 0, all = 0;
+	if (!GetProcessAffinityMask(GetCurrentProcess(), &mine, &all) || (mine != all))
+		return;
+	DWORD len = 0;
+	GetLogicalProcessorInformationEx(RelationCache, NULL, &len);
+	std::vector<char> buf(len);
+	if (!len || !GetLogicalProcessorInformationEx(RelationCache, (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)buf.data(), &len))
+		return;
+	DWORD largest = 0, smallest = MAXDWORD;
+	KAFFINITY mask = 0;
+	for (DWORD off=0; off<len;)
+	{
+		const PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX info = (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)(buf.data()+off);
+		off += info->Size;
+		if (info->Cache.Level != 3)
+			continue;
+		smallest = min(smallest, info->Cache.CacheSize);
+		if (info->Cache.CacheSize > largest)
+		{
+			largest = info->Cache.CacheSize;
+			mask = info->Cache.GroupMask.Mask;
+		}
+	}
+	mask &= all;
+	if ((largest <= smallest) || !mask)
+		return;
+	int threads = 0;
+	for (int n=1; n<argc; ++n)
+		if (strncmp(argv[n], "--numThreads=", 13) == 0)
+			threads = atoi(argv[n]+13);
+	if (threads > __builtin_popcountll(mask))
+		return;
+	SetProcessAffinityMask(GetCurrentProcess(), mask);
+}
+#endif
 
 int main(int argc, const char* argv[])
 {
+#ifdef _WIN32
+	PreferLargestCache(argc, argv);
+#endif
 	openEMS FDTD;
 
 	openEMS::WelcomeScreen();

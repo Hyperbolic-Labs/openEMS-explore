@@ -572,6 +572,7 @@ bool nf2ff::AnalyseFile(string E_Field_file, string H_Field_file)
 bool nf2ff::Write2HDF5(string filename)
 {
 	HDF5_File_Writer hdf_file(filename);
+	hdf_file.SetKeepOpen(true);
 
 	//write mesh information
 	hdf_file.SetCurrentGroup("/Mesh");
