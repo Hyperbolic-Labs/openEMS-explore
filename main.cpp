@@ -28,8 +28,12 @@
 #endif
 
 #ifdef _WIN32
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
+#include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 #endif
@@ -37,55 +41,75 @@
 using namespace std;
 
 #ifdef _WIN32
-//! Keep the threads on the cores that share the largest L3 cache.
-/*!
-	On a CPU whose L3 caches differ in size, as a Ryzen 9 7950X3D with 96 and 32 MB,
-	threads spread over both wait for the slower half and for each other's cache lines.
-	Nothing is done if the caches are alike, if the process is restricted to some cores
-	already, or if a number of threads is asked for that the cores do not have.
-*/
-static void PreferLargestCache(int argc, const char* argv[])
+struct L3Cache {DWORD size; KAFFINITY cores;};
+//! The L3 caches the process may use, the largest first.
+static std::vector<L3Cache> ListL3Caches(KAFFINITY allowed)
 {
-	DWORD_PTR mine = 0, all = 0;
-	if (!GetProcessAffinityMask(GetCurrentProcess(), &mine, &all) || (mine != all))
-		return;
+	std::vector<L3Cache> caches;
 	DWORD len = 0;
 	GetLogicalProcessorInformationEx(RelationCache, NULL, &len);
 	std::vector<char> buf(len);
 	if (!len || !GetLogicalProcessorInformationEx(RelationCache, (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)buf.data(), &len))
-		return;
-	DWORD largest = 0, smallest = MAXDWORD;
-	KAFFINITY mask = 0;
+		return caches;
 	for (DWORD off=0; off<len;)
 	{
 		const PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX info = (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)(buf.data()+off);
 		off += info->Size;
-		if (info->Cache.Level != 3)
-			continue;
-		smallest = min(smallest, info->Cache.CacheSize);
-		if (info->Cache.CacheSize > largest)
-		{
-			largest = info->Cache.CacheSize;
-			mask = info->Cache.GroupMask.Mask;
-		}
+		if ((info->Cache.Level == 3) && (info->Cache.GroupMask.Group == 0) && (info->Cache.GroupMask.Mask & allowed))
+			caches.push_back({info->Cache.CacheSize, info->Cache.GroupMask.Mask & allowed});
 	}
-	mask &= all;
-	if ((largest <= smallest) || !mask)
+	std::stable_sort(caches.begin(), caches.end(), [](const L3Cache& a, const L3Cache& b) {return a.size > b.size;});
+	return caches;
+}
+
+//! Keep the threads on the cores that share one L3 cache.
+/*!
+	On a CPU whose L3 caches differ in size, as a Ryzen 9 7950X3D with 96 and 32 MB,
+	threads spread over both wait for the slower half and for each other's cache lines:
+	the largest is used. Nothing is done if the caches are alike, if the process is
+	restricted to some cores already, or if a number of threads is asked for that the
+	cores do not have.
+	The environment variable OPENEMS_L3_CACHE=<n> chooses the n-th largest instead,
+	from 0: programs that run several simulations at once give each a cache of its own.
+*/
+static void StayOnOneCache(int argc, const char* argv[])
+{
+	DWORD_PTR mine = 0, all = 0;
+	if (!GetProcessAffinityMask(GetCurrentProcess(), &mine, &all) || (mine != all))
+		return;
+	const std::vector<L3Cache> caches = ListL3Caches(all);
+	if (caches.size() < 2)
+		return;
+	size_t use = 0;
+	if (const char* env = getenv("OPENEMS_L3_CACHE"))
+		use = strtoul(env, NULL, 10);
+	else if (caches.front().size == caches.back().size)
+		return;
+	if (use >= caches.size())
 		return;
 	int threads = 0;
 	for (int n=1; n<argc; ++n)
 		if (strncmp(argv[n], "--numThreads=", 13) == 0)
 			threads = atoi(argv[n]+13);
-	if (threads > __builtin_popcountll(mask))
+	if (threads > __builtin_popcountll(caches[use].cores))
 		return;
-	SetProcessAffinityMask(GetCurrentProcess(), mask);
+	SetProcessAffinityMask(GetCurrentProcess(), caches[use].cores);
 }
 #endif
 
 int main(int argc, const char* argv[])
 {
 #ifdef _WIN32
-	PreferLargestCache(argc, argv);
+	if ((argc == 2) && (strcmp(argv[1], "--list-l3-caches") == 0))
+	{
+		// one line each: megabytes, logical processors
+		DWORD_PTR mine = 0, all = 0;
+		GetProcessAffinityMask(GetCurrentProcess(), &mine, &all);
+		for (const L3Cache& c : ListL3Caches(mine))
+			cout << (c.size >> 20) << " " << __builtin_popcountll(c.cores) << endl;
+		return 0;
+	}
+	StayOnOneCache(argc, argv);
 #endif
 	openEMS FDTD;
 
