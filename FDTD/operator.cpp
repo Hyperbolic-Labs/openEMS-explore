@@ -2027,6 +2027,7 @@ double Operator::CalcTimestep_Var3()
 					wqp += 1/(EC_L[nP ][ipos]*EC_C[n][adr.GetShiftedPos(nPP,1)]) + 1/(EC_L[nP ][ipos]*EC_C[n][ipos]);
 					ipos = adr.Shift(nP,-1);
 					wqp += 1/(EC_L[nPP][ipos]*EC_C[n][adr.GetShiftedPos(nP ,1)]) + 1/(EC_L[nPP][ipos]*EC_C[n][ipos]);
+					adr.ResetShift();	// the neighbour in nPP alone, not the diagonal one
 					ipos = adr.Shift(nPP,-1);
 					wqp += 1/(EC_L[nP ][ipos]*EC_C[n][adr.GetShiftedPos(nPP,1)]) + 1/(EC_L[nP ][ipos]*EC_C[n][ipos]);
 
