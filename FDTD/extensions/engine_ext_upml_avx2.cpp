@@ -64,6 +64,7 @@
 #include "operator_ext_upml.h"
 #include "FDTD/engine_avx2.h"
 #include "tools/global.h"
+#include "tools/aligned_malloc.h"
 
 #include <immintrin.h>
 #include <cstdlib>
@@ -75,8 +76,8 @@ using std::endl;
 
 static f8vector* Alloc_f8_upml(size_t count)
 {
-	void* ptr = NULL;
-	if (posix_memalign(&ptr, 32, sizeof(f8vector) * count) != 0)
+	void* ptr = AlignedMalloc(32, sizeof(f8vector) * count);
+	if (ptr == NULL)
 		return NULL;
 	memset(ptr, 0, sizeof(f8vector) * count);
 	return static_cast<f8vector*>(ptr);
@@ -165,7 +166,7 @@ bool Engine_Ext_UPML::BuildAVX2Layout()
 		if (arrays[n] == NULL)
 		{
 			for (int m = 0; m < n; ++m)
-				free(arrays[m]);
+				AlignedFree(arrays[m]);
 			return false;
 		}
 	}
@@ -207,14 +208,14 @@ bool Engine_Ext_UPML::BuildAVX2Layout()
 
 void Engine_Ext_UPML::ReleaseAVX2Layout()
 {
-	free(m_v_vv);        m_v_vv        = NULL;
-	free(m_v_vvfo);      m_v_vvfo      = NULL;
-	free(m_v_vvfn);      m_v_vvfn      = NULL;
-	free(m_v_ii);        m_v_ii        = NULL;
-	free(m_v_iifo);      m_v_iifo      = NULL;
-	free(m_v_iifn);      m_v_iifn      = NULL;
-	free(m_v_volt_flux); m_v_volt_flux = NULL;
-	free(m_v_curr_flux); m_v_curr_flux = NULL;
+	AlignedFree(m_v_vv);        m_v_vv        = NULL;
+	AlignedFree(m_v_vvfo);      m_v_vvfo      = NULL;
+	AlignedFree(m_v_vvfn);      m_v_vvfn      = NULL;
+	AlignedFree(m_v_ii);        m_v_ii        = NULL;
+	AlignedFree(m_v_iifo);      m_v_iifo      = NULL;
+	AlignedFree(m_v_iifn);      m_v_iifn      = NULL;
+	AlignedFree(m_v_volt_flux); m_v_volt_flux = NULL;
+	AlignedFree(m_v_curr_flux); m_v_curr_flux = NULL;
 	m_avx2_packed = false;
 }
 

@@ -267,6 +267,11 @@ if(OPENEMS_ENABLE_AVX2)
     FDTD/extensions/engine_ext_upml_avx2.cpp
     PROPERTIES COMPILE_FLAGS "-mavx2 -mfma -ffp-contract=off"
   )
+  if(MINGW)
+    # Win64 only aligns the stack to 16 bytes and GCC may spill 32-byte vectors
+    # with aligned moves (GCC bug 54412). Have the assembler emit unaligned ones.
+    add_compile_options(-Wa,-muse-unaligned-vector-move)
+  endif()
 endif()
 
 add_library( openEMS SHARED ${SOURCES})

@@ -913,7 +913,7 @@ bool HDF5_File_Reader::CalcFDVectorData(std::vector<float> &frequencies, std::ve
 	}
 
 	size_t ts=0;
-	std::complex<float> PI_2_I(0.0,-2.0*M_PI);
+	std::complex<float> PI_2_I(0.0,-2.0*PI);
 	std::complex<float> exp_jwt_2_dt;
 	float time_diff=0;
 	float time_old =0;

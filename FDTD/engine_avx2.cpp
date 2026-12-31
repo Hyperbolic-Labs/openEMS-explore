@@ -17,6 +17,7 @@
 
 #include "engine_avx2.h"
 #include "tools/constants.h"
+#include "tools/aligned_malloc.h"
 #include "tools/denormal.h"
 
 #include <immintrin.h>
@@ -30,8 +31,8 @@ using std::endl;
 
 static f8vector* Alloc_f8_flat(size_t count)
 {
-	void* ptr = nullptr;
-	if (posix_memalign(&ptr, 32, sizeof(f8vector) * count) != 0)
+	void* ptr = AlignedMalloc(32, sizeof(f8vector) * count);
+	if (ptr == nullptr)
 		return nullptr;
 	memset(ptr, 0, sizeof(f8vector) * count);
 	return static_cast<f8vector*>(ptr);
@@ -138,9 +139,9 @@ void Engine_AVX2::SampleFootprint(size_t i)
 
 void Engine_AVX2::Reset()
 {
-	free(m_volt);
+	AlignedFree(m_volt);
 	m_volt = nullptr;
-	free(m_curr);
+	AlignedFree(m_curr);
 	m_curr = nullptr;
 	Engine::Reset();
 }

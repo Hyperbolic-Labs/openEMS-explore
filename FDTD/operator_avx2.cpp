@@ -17,6 +17,7 @@
 
 #include "operator_avx2.h"
 #include "engine_avx2.h"
+#include "tools/aligned_malloc.h"
 
 #include <cstring>
 #include <cmath>
@@ -29,8 +30,8 @@ using std::endl;
 
 static f8vector* Alloc_f8_flat(size_t count)
 {
-	void* ptr = nullptr;
-	if (posix_memalign(&ptr, 32, sizeof(f8vector) * count) != 0)
+	void* ptr = AlignedMalloc(32, sizeof(f8vector) * count);
+	if (ptr == nullptr)
 		return nullptr;
 	memset(ptr, 0, sizeof(f8vector) * count);
 	return static_cast<f8vector*>(ptr);
@@ -102,14 +103,14 @@ void Operator_AVX2::Delete()
 {
 	for (int n = 0; n < 3; ++n)
 	{
-		free(f8_vv[n]); f8_vv[n] = nullptr;
-		free(f8_vi[n]); f8_vi[n] = nullptr;
-		free(f8_iv[n]); f8_iv[n] = nullptr;
-		free(f8_ii[n]); f8_ii[n] = nullptr;
-		free(f8_vv_Comp[n]); f8_vv_Comp[n] = nullptr;
-		free(f8_vi_Comp[n]); f8_vi_Comp[n] = nullptr;
-		free(f8_iv_Comp[n]); f8_iv_Comp[n] = nullptr;
-		free(f8_ii_Comp[n]); f8_ii_Comp[n] = nullptr;
+		AlignedFree(f8_vv[n]); f8_vv[n] = nullptr;
+		AlignedFree(f8_vi[n]); f8_vi[n] = nullptr;
+		AlignedFree(f8_iv[n]); f8_iv[n] = nullptr;
+		AlignedFree(f8_ii[n]); f8_ii[n] = nullptr;
+		AlignedFree(f8_vv_Comp[n]); f8_vv_Comp[n] = nullptr;
+		AlignedFree(f8_vi_Comp[n]); f8_vi_Comp[n] = nullptr;
+		AlignedFree(f8_iv_Comp[n]); f8_iv_Comp[n] = nullptr;
+		AlignedFree(f8_ii_Comp[n]); f8_ii_Comp[n] = nullptr;
 	}
 	m_Op_index.Reset();
 	m_Use_Compression = false;
@@ -127,14 +128,14 @@ void Operator_AVX2::InitOperator()
 	// Clean up any previous data
 	for (int n = 0; n < 3; ++n)
 	{
-		free(f8_vv[n]); f8_vv[n] = nullptr;
-		free(f8_vi[n]); f8_vi[n] = nullptr;
-		free(f8_iv[n]); f8_iv[n] = nullptr;
-		free(f8_ii[n]); f8_ii[n] = nullptr;
-		free(f8_vv_Comp[n]); f8_vv_Comp[n] = nullptr;
-		free(f8_vi_Comp[n]); f8_vi_Comp[n] = nullptr;
-		free(f8_iv_Comp[n]); f8_iv_Comp[n] = nullptr;
-		free(f8_ii_Comp[n]); f8_ii_Comp[n] = nullptr;
+		AlignedFree(f8_vv[n]); f8_vv[n] = nullptr;
+		AlignedFree(f8_vi[n]); f8_vi[n] = nullptr;
+		AlignedFree(f8_iv[n]); f8_iv[n] = nullptr;
+		AlignedFree(f8_ii[n]); f8_ii[n] = nullptr;
+		AlignedFree(f8_vv_Comp[n]); f8_vv_Comp[n] = nullptr;
+		AlignedFree(f8_vi_Comp[n]); f8_vi_Comp[n] = nullptr;
+		AlignedFree(f8_iv_Comp[n]); f8_iv_Comp[n] = nullptr;
+		AlignedFree(f8_ii_Comp[n]); f8_ii_Comp[n] = nullptr;
 	}
 	m_Use_Compression = false;
 
@@ -238,10 +239,10 @@ bool Operator_AVX2::CompressOperator()
 	// Free uncompressed arrays — no longer needed
 	for (int n = 0; n < 3; ++n)
 	{
-		free(f8_vv[n]); f8_vv[n] = nullptr;
-		free(f8_vi[n]); f8_vi[n] = nullptr;
-		free(f8_iv[n]); f8_iv[n] = nullptr;
-		free(f8_ii[n]); f8_ii[n] = nullptr;
+		AlignedFree(f8_vv[n]); f8_vv[n] = nullptr;
+		AlignedFree(f8_vi[n]); f8_vi[n] = nullptr;
+		AlignedFree(f8_iv[n]); f8_iv[n] = nullptr;
+		AlignedFree(f8_ii[n]); f8_ii[n] = nullptr;
 	}
 
 	return true;
