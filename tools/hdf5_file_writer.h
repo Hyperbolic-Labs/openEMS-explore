@@ -31,7 +31,9 @@
 class HDF5_File_Writer
 {
 public:
-	HDF5_File_Writer(std::string filename);
+	//! \a keepOpen: leave the file open for the writes that follow, until CloseFile().
+	//! Each of them opens and closes the file otherwise, which is slow on Windows.
+	HDF5_File_Writer(std::string filename, bool keepOpen=false);
 	~HDF5_File_Writer();
 
 	bool WriteRectMesh(unsigned int const* numLines, double const* const* discLines, int MeshType=0, double scaling=1, std::string s_mesh_grp="/Mesh");

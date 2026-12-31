@@ -20,6 +20,7 @@
 #include <stdexcept>
 #include <chrono>
 #include <cstdlib>
+#include <thread>
 #include "operator.h"
 #include "engine.h"
 #include "extensions/operator_extension.h"
@@ -1212,7 +1213,7 @@ bool Operator::Calc_ECPos(
 	int ny,
 	const unsigned int* pos,
 	double* EC,
-	std::vector<CSPrimitives*> vPrims
+	const std::vector<CSPrimitives*>& vPrims
 ) const
 {
 	double EffMat[4];
@@ -1299,7 +1300,7 @@ double Operator::GetMaterial(
 	int ny,
 	const double* coords,
 	int MatType,
-	std::vector<CSPrimitives*> vPrims,
+	const std::vector<CSPrimitives*>& vPrims,
 	bool markAsUsed
 ) const
 {
@@ -1348,7 +1349,7 @@ bool Operator::AverageMatCellCenter(
 	int ny,
 	const unsigned int* pos,
 	double* EffMat,
-	std::vector<CSPrimitives *> vPrims
+	const std::vector<CSPrimitives*>& vPrims
 ) const
 {
 	int n=ny;
@@ -1459,7 +1460,7 @@ bool Operator::AverageMatQuarterCell(
 	int ny,
 	const unsigned int* pos,
 	double* EffMat,
-	std::vector<CSPrimitives*> vPrims
+	const std::vector<CSPrimitives*>& vPrims
 ) const
 {
 	int n=ny;
@@ -1578,7 +1579,7 @@ bool Operator::Calc_EffMatPos(
 	int ny,
 	const unsigned int* pos,
 	double* EffMat,
-	std::vector<CSPrimitives *> vPrims
+	const std::vector<CSPrimitives*>& vPrims
 ) const
 {
 	switch (m_MatAverageMethod)
@@ -1847,13 +1848,18 @@ Operator::GetPrimitivesBoundBox(
 
 void Operator::Calc_EC_Range(unsigned int xStart, unsigned int xStop)
 {
+	Calc_EC_Box(xStart, xStop, 0, numLines[1]-1);
+}
+
+void Operator::Calc_EC_Box(unsigned int xStart, unsigned int xStop, unsigned int yStart, unsigned int yStop)
+{
 //	std::vector<CSPrimitives*> vPrims = this->CSX->GetAllPrimitives(true, CSProperties::MATERIAL);
 	unsigned int ipos;
 	unsigned int pos[3];
 	double inEC[4];
 	for (pos[0]=xStart; pos[0]<=xStop; ++pos[0])
 	{
-		for (pos[1]=0; pos[1]<numLines[1]; ++pos[1])
+		for (pos[1]=yStart; pos[1]<=yStop; ++pos[1])
 		{
 			std::vector<CSPrimitives*> vPrims = this->GetPrimitivesBoundBox(
 				pos[0], pos[1], -1,
@@ -1982,65 +1988,93 @@ double Operator::CalcTimestep_Var3()
 {
 	dT=1e200;
 	m_Used_TS_Name = std::string("Rennings_2");
-	double newT;
-	unsigned int pos[3];
 	unsigned int smallest_pos[3] = {0, 0, 0};
 	unsigned int smallest_n = 0;
+	MainOp->SetReflection2Cell();
+
+	// One thread per range of z-lines, each with an address operator of its own:
+	// it carries the current position.
+	struct Smallest {double dT = 1e200; unsigned int n = 0; unsigned int pos[3] = {0, 0, 0};};
+	const unsigned int numThreads = std::max(1u, std::min(std::thread::hardware_concurrency(), numLines[2]));
+	std::vector<Smallest> found(numThreads);
+	auto search = [&](unsigned int t)
+	{
+	Smallest& best = found[t];
+	AdrOp adr(numLines[0], numLines[1], numLines[2]);
+	const unsigned int zStart = (unsigned int)((size_t)numLines[2]*t/numThreads);
+	const unsigned int zStop = (unsigned int)((size_t)numLines[2]*(t+1)/numThreads);
+	double newT;
+	unsigned int pos[3];
 	unsigned int ipos;
 	double w_total=0;
 	double wqp=0,wt1=0,wt2=0;
 	double wt_4[4]={0,0,0,0};
-	MainOp->SetReflection2Cell();
+	adr.SetReflection2Cell();
 	for (int n=0; n<3; ++n)
 	{
 		int nP = (n+1)%3;
 		int nPP = (n+2)%3;
 
-		for (pos[2]=0; pos[2]<numLines[2]; ++pos[2])
+		for (pos[2]=zStart; pos[2]<zStop; ++pos[2])
 		{
 			for (pos[1]=0; pos[1]<numLines[1]; ++pos[1])
 			{
 				for (pos[0]=0; pos[0]<numLines[0]; ++pos[0])
 				{
-					MainOp->ResetShift();
-					ipos = MainOp->SetPos(pos[0],pos[1],pos[2]);
-					wqp  = 1/(EC_L[nPP][ipos]*EC_C[n][MainOp->GetShiftedPos(nP ,1)]) + 1/(EC_L[nPP][ipos]*EC_C[n][ipos]);
-					wqp += 1/(EC_L[nP ][ipos]*EC_C[n][MainOp->GetShiftedPos(nPP,1)]) + 1/(EC_L[nP ][ipos]*EC_C[n][ipos]);
-					ipos = MainOp->Shift(nP,-1);
-					wqp += 1/(EC_L[nPP][ipos]*EC_C[n][MainOp->GetShiftedPos(nP ,1)]) + 1/(EC_L[nPP][ipos]*EC_C[n][ipos]);
-					ipos = MainOp->Shift(nPP,-1);
-					wqp += 1/(EC_L[nP ][ipos]*EC_C[n][MainOp->GetShiftedPos(nPP,1)]) + 1/(EC_L[nP ][ipos]*EC_C[n][ipos]);
+					adr.ResetShift();
+					ipos = adr.SetPos(pos[0],pos[1],pos[2]);
+					wqp  = 1/(EC_L[nPP][ipos]*EC_C[n][adr.GetShiftedPos(nP ,1)]) + 1/(EC_L[nPP][ipos]*EC_C[n][ipos]);
+					wqp += 1/(EC_L[nP ][ipos]*EC_C[n][adr.GetShiftedPos(nPP,1)]) + 1/(EC_L[nP ][ipos]*EC_C[n][ipos]);
+					ipos = adr.Shift(nP,-1);
+					wqp += 1/(EC_L[nPP][ipos]*EC_C[n][adr.GetShiftedPos(nP ,1)]) + 1/(EC_L[nPP][ipos]*EC_C[n][ipos]);
+					ipos = adr.Shift(nPP,-1);
+					wqp += 1/(EC_L[nP ][ipos]*EC_C[n][adr.GetShiftedPos(nPP,1)]) + 1/(EC_L[nP ][ipos]*EC_C[n][ipos]);
 
-					MainOp->ResetShift();
-					ipos = MainOp->SetPos(pos[0],pos[1],pos[2]);
+					adr.ResetShift();
+					ipos = adr.SetPos(pos[0],pos[1],pos[2]);
 					wt_4[0] = 1/(EC_L[nPP][ipos]						  *EC_C[nP ][ipos]);
-					wt_4[1] = 1/(EC_L[nPP][MainOp->GetShiftedPos(nP ,-1)] *EC_C[nP ][ipos]);
+					wt_4[1] = 1/(EC_L[nPP][adr.GetShiftedPos(nP ,-1)] *EC_C[nP ][ipos]);
 					wt_4[2] = 1/(EC_L[nP ][ipos]						  *EC_C[nPP][ipos]);
-					wt_4[3] = 1/(EC_L[nP ][MainOp->GetShiftedPos(nPP,-1)] *EC_C[nPP][ipos]);
+					wt_4[3] = 1/(EC_L[nP ][adr.GetShiftedPos(nPP,-1)] *EC_C[nPP][ipos]);
 
 					wt1 = wt_4[0]+wt_4[1]+wt_4[2]+wt_4[3] - 2*min(wt_4,4);
 
-					MainOp->ResetShift();
-					ipos = MainOp->SetPos(pos[0],pos[1],pos[2]);
-					wt_4[0] = 1/(EC_L[nPP][ipos]						  *EC_C[nP ][MainOp->GetShiftedPos(n,1)]);
-					wt_4[1] = 1/(EC_L[nPP][MainOp->GetShiftedPos(nP ,-1)] *EC_C[nP ][MainOp->GetShiftedPos(n,1)]);
-					wt_4[2] = 1/(EC_L[nP ][ipos]						  *EC_C[nPP][MainOp->GetShiftedPos(n,1)]);
-					wt_4[3] = 1/(EC_L[nP ][MainOp->GetShiftedPos(nPP,-1)] *EC_C[nPP][MainOp->GetShiftedPos(n,1)]);
+					adr.ResetShift();
+					ipos = adr.SetPos(pos[0],pos[1],pos[2]);
+					wt_4[0] = 1/(EC_L[nPP][ipos]						  *EC_C[nP ][adr.GetShiftedPos(n,1)]);
+					wt_4[1] = 1/(EC_L[nPP][adr.GetShiftedPos(nP ,-1)] *EC_C[nP ][adr.GetShiftedPos(n,1)]);
+					wt_4[2] = 1/(EC_L[nP ][ipos]						  *EC_C[nPP][adr.GetShiftedPos(n,1)]);
+					wt_4[3] = 1/(EC_L[nP ][adr.GetShiftedPos(nPP,-1)] *EC_C[nPP][adr.GetShiftedPos(n,1)]);
 
 					wt2 = wt_4[0]+wt_4[1]+wt_4[2]+wt_4[3] - 2*min(wt_4,4);
 
 					w_total = wqp + wt1 + wt2;
 					newT = 2/sqrt( w_total );
-					if ((newT<dT) && (newT>0.0))
+					if ((newT<best.dT) && (newT>0.0))
 					{
-						dT=newT;
-						smallest_pos[0]=pos[0];smallest_pos[1]=pos[1];smallest_pos[2]=pos[2];
-						smallest_n = n;
+						best.dT=newT;
+						best.pos[0]=pos[0];best.pos[1]=pos[1];best.pos[2]=pos[2];
+						best.n = n;
 					}
 				}
 			}
 		}
 	}
+	};
+	std::vector<std::thread> threads;
+	for (unsigned int t=1; t<numThreads; ++t)
+		threads.emplace_back(search, t);
+	search(0);
+	for (std::thread& thread : threads)
+		thread.join();
+	// of equal timesteps the one a single thread finds first
+	for (const Smallest& s : found)
+		if ((s.dT<dT) || ((s.dT==dT) && (s.n<smallest_n)))
+		{
+			dT = s.dT;
+			smallest_n = s.n;
+			std::copy(s.pos, s.pos+3, smallest_pos);
+		}
 	if (dT==0)
 	{
 		throw std::runtime_error("Operator::CalcTimestep: Timestep is zero... this is not supposed to happen!");

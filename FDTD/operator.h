@@ -284,7 +284,7 @@ protected:
 	virtual bool Calc_ECPos(
 		int ny,
 		const unsigned int* pos,
-		double* EC, std::vector<CSPrimitives *> vPrims
+		double* EC, const std::vector<CSPrimitives*>& vPrims
 	) const;
 
 	//! Get the FDTD raw disc delta, needed by Calc_EffMatPos() \sa Calc_EffMatPos
@@ -300,7 +300,7 @@ protected:
 		int ny,
 		const double coords[3],
 		int MatType,
-		std::vector<CSPrimitives*> vPrims,
+		const std::vector<CSPrimitives*>& vPrims,
 		bool markAsUsed=true
 	) const;
 
@@ -311,21 +311,21 @@ protected:
 		int ny,
 		const unsigned int* pos,
 		double* EffMat,
-		std::vector<CSPrimitives*> vPrims
+		const std::vector<CSPrimitives*>& vPrims
 	) const;
 
 	virtual bool AverageMatCellCenter(
 		int ny,
 		const unsigned int* pos,
 		double* EffMat,
-		std::vector<CSPrimitives*> vPrims
+		const std::vector<CSPrimitives*>& vPrims
 	) const;
 
 	virtual bool AverageMatQuarterCell(
 		int ny,
 		const unsigned int* pos,
 		double* EffMat,
-		std::vector<CSPrimitives*> vPrims
+		const std::vector<CSPrimitives*>& vPrims
 	) const;
 
 	//! Calc operator at certain \a pos
@@ -352,6 +352,7 @@ protected:
 	virtual void Init_EC();
 	virtual bool Calc_EC();
 	virtual void Calc_EC_Range(unsigned int xStart, unsigned int xStop);
+	void Calc_EC_Box(unsigned int xStart, unsigned int xStop, unsigned int yStart, unsigned int yStop);
 	FDTD_FLOAT* EC_C[3];
 	FDTD_FLOAT* EC_G[3];
 	FDTD_FLOAT* EC_L[3];

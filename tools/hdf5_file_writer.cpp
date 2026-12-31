@@ -26,7 +26,7 @@ using namespace std;
 #include <iomanip>
 #include "hdf5_file_reader.h"
 
-HDF5_File_Writer::HDF5_File_Writer(string filename)
+HDF5_File_Writer::HDF5_File_Writer(string filename, bool keepOpen)
 {
 	std::lock_guard<std::recursive_mutex> lock(HDF5_GlobalMutex());
 
@@ -37,8 +37,12 @@ HDF5_File_Writer::HDF5_File_Writer(string filename)
 	if (hdf5_file<0)
 	{
 		cerr << "HDF5_File_Writer::HDF5_File_Writer: Error, creating the given file \"" << m_filename << "\" failed" << endl;
+		return;
 	}
-	H5Fclose(hdf5_file);
+	if (keepOpen)
+		m_h5file = hdf5_file;
+	else
+		H5Fclose(hdf5_file);
 }
 
 HDF5_File_Writer::~HDF5_File_Writer()

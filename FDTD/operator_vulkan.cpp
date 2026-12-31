@@ -15,10 +15,12 @@
 #include <iostream>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <vector>
 #include <unordered_map>
+#include <unordered_set>
 #include <thread>
 #include <mutex>
 #include <cstdlib>
@@ -155,14 +157,19 @@ bool Operator_Vulkan::Calc_EC()
 	}
 
 	MainOp->SetPos(0, 0, 0);
-	const unsigned int numThreads = GetOperatorThreadCount(numLines[0]);
+	const unsigned int numThreads = GetOperatorThreadCount(numLines[1]);
 	if (g_settings.GetVerboseLevel() > 0)
 		cout << "  GPU operator material threads: " << numThreads << endl;
 
-	RunOperatorRanges(0, numLines[0] - 1,
-		[this](unsigned int, unsigned int begin, unsigned int end)
+	// EC_C and the others run along x fastest: threads that split x would write
+	// to the same cache lines all the time. The rows of y go to whichever thread
+	// is free, those through the model take longer than those through air.
+	std::atomic<unsigned int> nextY(0);
+	RunOperatorRanges(0, numThreads - 1,
+		[this, &nextY](unsigned int, unsigned int, unsigned int)
 		{
-			Operator::Calc_EC_Range(begin, end);
+			for (unsigned int y; (y = nextY++) < numLines[1];)
+				Operator::Calc_EC_Box(0, numLines[0] - 1, y, y);
 		});
 	return true;
 }
@@ -283,10 +290,47 @@ void Operator_Vulkan::CompressOperator()
 	std::vector<VulkanCoeffKey> uniqueKeys;
 	uniqueKeys.reserve(1024);
 
+	// The cache budget of the table, see "Is deduplication actually worth it?" below.
+	size_t maxTableKB = 2048;
+	if (const char* env = std::getenv("OPENEMS_GPU_COMPRESS_MAX_TABLE_KB"))
+	{
+		char* end = nullptr;
+		long parsed = std::strtol(env, &end, 10);
+		if ((end != env) && (*end == '\0') && (parsed >= 0))
+			maxTableKB = (size_t)parsed;
+	}
+	// The most unique sets a compressed table may have, see below. Beyond that
+	// the outcome is certain, and the search ends: on a graded mesh nearly every
+	// cell is unique.
+	const size_t maxUnique = maxTableKB * 1024 / (4 * 3 * sizeof(float));
+	std::atomic<bool> tooMany(false);
+
+	// Nor is there a point in starting where a sample of cells, spread over the
+	// grid, has hardly a set twice. The outcome decides about speed only.
+	if (maxTableKB > 0 && N > 2 * maxUnique)
+	{
+		const size_t numSample = 8192, stride = N / numSample;
+		std::unordered_set<VulkanCoeffKey, VulkanCoeffKeyHash, VulkanCoeffKeyEq> sample(2 * numSample);
+		for (size_t i = 0; i < numSample; ++i)
+		{
+			const size_t cell = i * stride;
+			VulkanCoeffKey key;
+			for (int n = 0; n < 3; ++n)
+			{
+				key.vv[n] = vv_data[n * N + cell];
+				key.vi[n] = vi_data[n * N + cell];
+				key.ii[n] = ii_data[n * N + cell];
+				key.iv[n] = iv_data[n * N + cell];
+			}
+			sample.insert(key);
+		}
+		tooMany = sample.size() > numSample * 9 / 10;
+	}
+
 	auto worker = [&](size_t startCell, size_t endCell)
 	{
 		VulkanCoeffKeyHash hasher;
-		for (size_t cell = startCell; cell < endCell; ++cell)
+		for (size_t cell = startCell; (cell < endCell) && !tooMany.load(std::memory_order_relaxed); ++cell)
 		{
 			VulkanCoeffKey key;
 			for (int n = 0; n < 3; ++n)
@@ -314,6 +358,8 @@ void Operator_Vulkan::CompressOperator()
 					std::lock_guard<std::mutex> ug(uniqueLock);
 					idx = (uint32_t)uniqueKeys.size();
 					uniqueKeys.push_back(key);
+					if (uniqueKeys.size() > maxUnique)
+						tooMany = true;
 					shard.emplace(key, idx);
 				}
 			}
@@ -387,17 +433,9 @@ void Operator_Vulkan::CompressOperator()
 	// while staying compressed too long falls off a cliff -- 62% at 22 MB.
 	// Vulkan exposes no cache size, so this is a tuned constant rather than a
 	// derived one, and it can be overridden for measurement.
-	size_t maxTableKB = 2048;
-	if (const char* env = std::getenv("OPENEMS_GPU_COMPRESS_MAX_TABLE_KB"))
-	{
-		char* end = nullptr;
-		long parsed = std::strtol(env, &end, 10);
-		if ((end != env) && (*end == '\0') && (parsed >= 0))
-			maxTableKB = (size_t)parsed;
-	}
 	const size_t tableBytes = 4 * 3 * (size_t)m_numCompressed * sizeof(float);
 	// Never expand: one entry per cell is the worst the identity mode can be.
-	m_Compressed = (m_numCompressed < N) && (tableBytes <= maxTableKB * 1024);
+	m_Compressed = !tooMany && (m_numCompressed < N) && (tableBytes <= maxTableKB * 1024);
 
 	if (!m_Compressed)
 	{
@@ -417,9 +455,8 @@ void Operator_Vulkan::CompressOperator()
 		validateFinite(m_ivComp, "IV");
 
 		if (g_settings.GetVerboseLevel() > 0)
-			cout << "  Unique coefficient sets: " << uniqueCount << " of " << N
-			     << " -- table would be " << (tableBytes / 1024)
-			     << " KB, over the " << maxTableKB
+			cout << "  Unique coefficient sets: " << (tooMany ? "too many" : std::to_string(uniqueCount)) << " of " << N
+			     << " -- the table would be over the " << maxTableKB
 			     << " KB cache budget; storing one entry per cell instead" << endl;
 		return;
 	}

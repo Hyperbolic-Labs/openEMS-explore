@@ -156,7 +156,7 @@ void ProcessFields::InitProcess()
 	if (m_fileType==HDF5_FILETYPE)
 	{
 		delete m_HDF5_Dump_File;
-		m_HDF5_Dump_File = new HDF5_File_Writer(m_filename+".h5");
+		m_HDF5_Dump_File = new HDF5_File_Writer(m_filename+".h5", true);
 
 		#ifdef OUTPUT_IN_DRAWINGUNITS
 		double discScaling = 1;
