@@ -5330,6 +5330,24 @@ bool Engine_Vulkan::SetTemporalBlocking(const TemporalBlockingRequest& req, bool
 	return true;
 }
 
+//! The last-level cache of a discrete AMD card in MB, 0 if it is not known.
+//! Vulkan does not tell it. The sizes are AMD's Infinity Cache specifications.
+static unsigned int DiscreteCacheMB(const VkPhysicalDeviceProperties& props)
+{
+	static const struct {const char* name; unsigned int mb;} cards[] = {
+		// the longer of two names that start alike comes first
+		{"RX 6950", 128}, {"RX 6900", 128}, {"RX 6800", 128}, {"RX 6750", 96}, {"RX 6700 XT", 96}, {"RX 6700", 80},
+		{"RX 6650", 32}, {"RX 6600", 32}, {"RX 6500", 16}, {"RX 6400", 16},
+		{"RX 7900 XTX", 96}, {"RX 7900 XT", 80}, {"RX 7900 GRE", 64}, {"RX 7800", 64}, {"RX 7700", 48}, {"RX 7600", 32},
+	};
+	if (props.vendorID != 0x1002)
+		return 0;
+	for (const auto& card : cards)
+		if (std::strstr(props.deviceName, card.name))
+			return card.mb;
+	return 0;
+}
+
 TemporalBlockingPlan Engine_Vulkan::PlanTemporalBlocking(const TemporalBlockingRequest& req) const
 {
 	return PlanTemporalBlocking(req, nullptr);
@@ -5389,6 +5407,16 @@ TemporalBlockingPlan Engine_Vulkan::PlanTemporalBlocking(const TemporalBlockingR
 		llcMB = (unsigned int)(l3 >> 20);
 		target = l3 ? (uint64_t)(0.8 * (double)l3) : 16ull << 20;
 	}
+	// On a small Infinity Cache a flat sweep falls off a cliff as soon as the
+	// grid outgrows it, and a tile of 3/4 of it stays above: on an RX 6600
+	// (32 MB) 1.2-1.3 GC/s flat and 2.0-2.1 GC/s blocked from 0.7 to 1.6 M
+	// cells, 2.0 GC/s flat below. It engages at 7/8 of the cache: the PML's own
+	// arrays are not counted. The cards of 96 MB and more keep the 64 MB
+	// tiles and the threshold measured on them.
+	const unsigned int cacheMB = integrated ? 0 : DiscreteCacheMB(props);
+	const bool smallCache = isAuto && (target == 0) && (cacheMB > 0) && (cacheMB < 96);
+	if (smallCache)
+		target = ((uint64_t)cacheMB << 20) * 3 / 4;
 	else if (target == 0)
 		target = 64ull << 20;
 	const unsigned int targetMB = (unsigned int)(target >> 20);
@@ -5402,7 +5430,7 @@ TemporalBlockingPlan Engine_Vulkan::PlanTemporalBlocking(const TemporalBlockingR
 	// checked below.
 	if (req.W == 0)
 	{
-		const uint64_t engageAbove = isAuto ? 2 * target : target;
+		const uint64_t engageAbove = smallCache ? ((uint64_t)cacheMB << 20) * 7 / 8 : isAuto ? 2 * target : target;
 		if (totalBytes <= engageAbove)
 		{
 			std::ostringstream why;
@@ -5422,6 +5450,8 @@ TemporalBlockingPlan Engine_Vulkan::PlanTemporalBlocking(const TemporalBlockingR
 		const uint64_t budget = target - std::min(tableBytes, target / 2);
 		W = (int)std::max<uint64_t>(1, budget / std::max<uint64_t>(1, planeBytes));
 	}
+	// a grid just over the cache still needs two tiles
+	if (smallCache && req.W == 0 && W > (NX + 1) / 2) W = (NX + 1) / 2;
 	if (W > NX) W = NX;
 
 	// W >= 2k is a hard constraint of the geometry: a core narrows by one line
