@@ -5954,8 +5954,9 @@ bool Engine_Vulkan::RecordTFSFSlabPhase(VkCommandBuffer cmd, bool volt, int x0, 
 
 	const uint32_t sigLen = (uint32_t)exc->GetLength();
 	const int sigPeriod = (int)exc->GetSignalPeriodTS();
-	// The flat path injects the voltage at ts+1 and the current at ts.
-	TfsfPC pc = {count, (int32_t)(volt ? ts + 1 : ts), sigLen, sigPeriod, b, e};
+	// Voltage and current both use ts, as in Engine_Ext_TFSF: the CPU engine only
+	// counts a step after both updates.
+	TfsfPC pc = {count, (int32_t)ts, sigLen, sigPeriod, b, e};
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, volt ? m_tfsfVoltPipeline : m_tfsfCurrPipeline);
 	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_tfsfPipeLayout, 0, 1,
 	                        volt ? &m_gpuTFSF.voltDesc : &m_gpuTFSF.currDesc, 0, nullptr);
@@ -6575,7 +6576,7 @@ bool Engine_Vulkan::IterateTS(unsigned int iterTS)
 				// TF/SF voltage injection
 				if (m_hasGPU_TFSF && m_gpuTFSF.voltCount > 0 && tfsfExc)
 				{
-					TfsfPC tpc = {m_gpuTFSF.voltCount, (int32_t)(ts+1), tfsfSigLen, tfsfSigPeriod};
+					TfsfPC tpc = {m_gpuTFSF.voltCount, (int32_t)ts, tfsfSigLen, tfsfSigPeriod};
 					uint32_t groups = (m_gpuTFSF.voltCount + 255) / 256;
 					vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_tfsfVoltPipeline);
 					vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -6810,7 +6811,7 @@ bool Engine_Vulkan::IterateTS(unsigned int iterTS)
 		// TF/SF voltage injection
 		if (m_hasGPU_TFSF && m_gpuTFSF.voltCount > 0 && tfsfExc)
 		{
-			TfsfPC tpc = {m_gpuTFSF.voltCount, (int32_t)(ts+1), tfsfSigLen, tfsfSigPeriod};
+			TfsfPC tpc = {m_gpuTFSF.voltCount, (int32_t)ts, tfsfSigLen, tfsfSigPeriod};
 			uint32_t groups = (m_gpuTFSF.voltCount + 255) / 256;
 			vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_tfsfVoltPipeline);
 			vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
